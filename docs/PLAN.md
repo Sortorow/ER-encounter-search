@@ -201,6 +201,7 @@
 ER-encounter-search/
   pyproject.toml
   CLAUDE.md                 # Claude Code 向けのルール(8章)
+  README.md                 # 使う人向けの説明(できること、制限、APIキーの置き場所、使い方)
   .gitignore                # data/private/, *.db, samples/, .env, .venv/, dist/, build/
   .claude/
     settings.json           # APIキーのファイル(my_x_api_key.txt)を Claude Code が読み書きできないようにする deny 設定
