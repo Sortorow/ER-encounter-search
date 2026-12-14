@@ -1,0 +1,16 @@
+ItemType/EMOTION/Name┃エモート
+Emotion_Seres01_NP┃セレス 褒めていただいても？
+Character/Name┃実験名
+Item/Name/101101┃はさみ
+Character/Name/0┃ランダム
+Character/Name/1┃ジャッキー
+Character/Name/11┃雪
+Character/Name/18┃彰一
+Character/Name/19┃エマ
+Character/Name/30┃Eleven
+Character/Name/31┃莉央
+Character/Name/88┃ビヒョン
+Character/Name/92┃メイサ
+Character/Name/9998┃Dr. ハナ
+Character/Name/9999┃Dr. ナジャ
+--xxxxxxxxxx--

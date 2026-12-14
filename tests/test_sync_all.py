@@ -1,0 +1,238 @@
+"""core/sync_all.py(CLI と GUI で共通の同期の手順)のテスト。実際の API は呼ばない。"""
+
+import pytest
+
+from er_encounter_search.api.client import TransportResponse
+from er_encounter_search.api.errors import (
+    ApiAuthError,
+    ApiError,
+    ApiRateLimitError,
+    ApiResponseError,
+)
+from er_encounter_search.config import ApiKeyNotFoundError, ConfigError
+from er_encounter_search.core.character_names import NAMES_UNCHANGED, NAMES_UPDATED
+from er_encounter_search.core.encounter_sync import EncounterProgress, EncounterSyncResult
+from er_encounter_search.core.my_games_sync import (
+    MyGamesProgress,
+    MyGamesSyncResult,
+    MyNicknameNotFoundError,
+)
+from er_encounter_search.core.sync_all import (
+    CharacterNamesOutcome,
+    SyncStepStarted,
+    describeSyncError,
+    syncAll,
+)
+from er_encounter_search.store import db, repo
+from fakes import (
+    FIXTURE_MY_NICKNAME,
+    L10N_URL_V1,
+    TEST_API_KEY,
+    FakeDownloadServer,
+    loadL10nSample,
+    makeClient,
+    makeFixtureServer,
+)
+
+
+@pytest.fixture
+def conn():
+    connection = db.openDb(":memory:")
+    yield connection
+    connection.close()
+
+
+@pytest.fixture
+def server():
+    return makeFixtureServer()
+
+
+@pytest.fixture
+def downloads():
+    return FakeDownloadServer({L10N_URL_V1: loadL10nSample()})
+
+
+def runSync(server, conn, downloads, **kwargs):
+    """syncAll を実行し、(結果, 通知された値の一覧) を返す。"""
+    events = []
+    on_event = kwargs.pop("on_event", events.append)
+    result = syncAll(
+        makeClient(server),
+        conn,
+        my_nickname=kwargs.pop("my_nickname", FIXTURE_MY_NICKNAME),
+        target_modes=[2, 3],
+        full=kwargs.pop("full", False),
+        session_factory=lambda: downloads,
+        on_event=on_event,
+        **kwargs,
+    )
+    return result, events
+
+
+def testRunsThreeStepsInOrder(server, conn, downloads):
+    result, events = runSync(server, conn, downloads)
+
+    kinds = [type(event) for event in events]
+    # 手順1(キャラクター名) → 手順2(一覧、2ページ) → 手順3(詳細、19件)
+    assert kinds == [
+        SyncStepStarted,
+        CharacterNamesOutcome,
+        SyncStepStarted,
+        MyGamesProgress,
+        MyGamesProgress,
+        MyGamesSyncResult,
+        SyncStepStarted,
+        *([EncounterProgress] * 19),
+        EncounterSyncResult,
+    ]
+    steps = [event for event in events if isinstance(event, SyncStepStarted)]
+    assert [(step.index, step.total) for step in steps] == [(1, 3), (2, 3), (3, 3)]
+    assert steps[2].title == "試合詳細を取得します(対象モード: [2, 3])"
+
+    assert result.cancelled is False
+    assert result.names == CharacterNamesOutcome(NAMES_UPDATED, 11)
+    assert len(result.my_games.new_game_ids) == 20
+    assert (result.encounters.completed, result.encounters.failed) == (2, 17)
+    assert repo.countEncounters(conn) == 43
+    assert repo.countCharacterNames(conn) == 11
+    # 結果は、通知した値と同じもの
+    assert events[1] is result.names
+    assert events[-1] is result.encounters
+
+
+@pytest.mark.parametrize(
+    ("full", "title", "pages"),
+    [
+        (False, "自分の試合一覧の、新しい分を取得します", 1),
+        (True, "自分の試合一覧を、直近90日分すべて読み直します", 2),
+    ],
+)
+def testFullChoosesHowToReadMyGames(server, conn, downloads, full, title, pages):
+    runSync(server, conn, downloads)
+    server.requests.clear()
+    _, events = runSync(server, conn, downloads, full=full)
+
+    steps = [event for event in events if isinstance(event, SyncStepStarted)]
+    assert steps[1].title == title
+    # 2回目: 差分は1ページ目(全部保存済み)で止まる。全体は最後(2ページ)まで読む
+    assert server.countRequests("/v1/user/games/uid/") == pages
+
+
+def testSecondSyncDoesNotDownloadNamesAgain(server, conn, downloads):
+    runSync(server, conn, downloads)
+    result, _ = runSync(server, conn, downloads)
+    assert result.names == CharacterNamesOutcome(NAMES_UNCHANGED, 11)
+    assert result.names.describe() == "キャラクター名: 変更なし(11 件)"
+    assert len(downloads.calls) == 1
+
+
+def testCharacterNamesFailureWarnsAndContinues(server, conn, downloads):
+    downloads.files.clear()  # ダウンロード先が 404 を返す
+    result, _ = runSync(server, conn, downloads)
+
+    assert result.names.ok is False
+    assert result.names.count == 0
+    assert "HTTP 404" in result.names.error
+    assert result.names.describe().endswith("検索では番号で表示します")
+    # 名前がなくても、参加者は保存する
+    assert result.encounters.completed == 2
+    assert repo.countEncounters(conn) == 43
+
+
+def testCharacterNamesFailureKeepsSavedNames(server, conn, downloads):
+    runSync(server, conn, downloads)
+    server.l10n_paths["Japanese"] = "https://cdn.example.invalid/l10n/new.txt"  # 404
+    result, _ = runSync(server, conn, downloads)
+    assert result.names.count == 11
+    assert result.names.describe().endswith("保存済みの名前を使います")
+
+
+def testAuthErrorAtCharacterNamesStops(server, conn, downloads):
+    # 最初のリクエスト(言語データの URL)で 403。この先も失敗するので、警告ではなく止める
+    server.overrides[1] = TransportResponse(403, "")
+    with pytest.raises(ApiAuthError):
+        runSync(server, conn, downloads)
+    assert server.countRequests("/v1/user/") == 0
+
+
+def testRateLimitAtCharacterNamesStops(server, conn, downloads):
+    for attempt in range(1, 5):  # 最初の1回と再試行3回がすべて 429
+        server.overrides[attempt] = TransportResponse(429, "")
+    with pytest.raises(ApiRateLimitError):
+        runSync(server, conn, downloads)
+    assert server.countRequests("/v1/user/") == 0
+
+
+def testNicknameNotFoundStopsAfterNames(server, conn, downloads):
+    with pytest.raises(MyNicknameNotFoundError):
+        runSync(server, conn, downloads, my_nickname="Nobody")
+    # 名前の手順は終わっている
+    assert repo.countCharacterNames(conn) == 11
+
+
+def testCancelBeforeStartMakesNoRequests(server, conn, downloads):
+    result, events = runSync(server, conn, downloads, should_cancel=lambda: True)
+    assert result.cancelled is True
+    assert (result.names, result.my_games, result.encounters) == (None, None, None)
+    assert events == []
+    assert server.requests == []
+
+
+def testCancelDuringMyGamesSkipsDetails(server, conn, downloads):
+    cancelled = []
+    events = []
+
+    def onEvent(event):
+        events.append(event)
+        if isinstance(event, MyGamesProgress):
+            cancelled.append(True)
+
+    result, _ = runSync(
+        server, conn, downloads, should_cancel=lambda: bool(cancelled), on_event=onEvent
+    )
+    assert result.cancelled is True
+    # 1ページ目の後で止まり、2ページ目と試合詳細は取得しない
+    assert result.my_games.cancelled is True
+    assert result.my_games.pages_read == 1
+    assert result.encounters is None
+    assert server.countRequests("/v1/games/") == 0
+    assert not any(isinstance(event, SyncStepStarted) and event.index == 3 for event in events)
+
+
+def testCancelDuringEncountersStopsBetweenGames(server, conn, downloads):
+    cancelled = []
+
+    def onEvent(event):
+        if isinstance(event, EncounterProgress):
+            cancelled.append(True)
+
+    result, _ = runSync(
+        server, conn, downloads, should_cancel=lambda: bool(cancelled), on_event=onEvent
+    )
+    assert result.cancelled is True
+    assert result.encounters.cancelled is True
+    # 1試合を処理した後で止まる。続きは次の同期で取得する
+    assert len(server.requestedGameIds()) == 1
+
+
+def testEventsDoNotContainApiKey(server, conn, downloads):
+    result, events = runSync(server, conn, downloads)
+    assert TEST_API_KEY not in repr(events)
+    assert TEST_API_KEY not in repr(result)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (ConfigError("設定が変"), "設定が変"),
+        (ApiKeyNotFoundError("APIキーが見つかりません"), "APIキーが見つかりません"),
+        (MyNicknameNotFoundError("見つかりません"), "見つかりません"),
+        (ApiAuthError("403"), "認証エラー: 403"),
+        (ApiRateLimitError("429"), "レート制限: 429。時間をおいて再実行してください"),
+        (ApiError("通信エラー"), "API エラー: 通信エラー。保存済みの分は残っています"),
+        (ApiResponseError("形が違う"), "API エラー: 形が違う。保存済みの分は残っています"),
+        (RuntimeError("boom"), "予期しないエラー(RuntimeError): boom"),
+    ],
+)
+def testDescribeSyncError(error, expected):
+    assert describeSyncError(error) == expected

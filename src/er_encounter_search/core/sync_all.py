@@ -1,0 +1,214 @@
+"""方式A の同期の手順(CLI の sync と GUI で共通)。docs/PLAN.md 4.2節。
+
+1. キャラクター名の確認
+   名前は表示のためだけに使うので、取得に失敗しても警告して続ける。
+   ただし、認証エラーとレート制限は、このあとの手順も失敗するので止める。
+2. 自分の試合一覧の同期(full で、全体を読み直すか、差分だけを読むかを選ぶ。my_games_sync.py)
+   - 全体: 画面の「同期」、CLI の sync。削除した範囲の試合も取り直す
+   - 差分: 画面の「最新の情報を取得」、CLI の update。削除した範囲の試合は取り直さない
+3. 試合詳細の取得
+
+キャラクター名を最初にするのは、時間のかかる試合詳細の取得を途中で中断しても、
+名前は取得済みにしておくため(通信はふだん1回で、すぐ終わる)。
+
+進捗は on_event に、次の型の値で通知する。
+- SyncStepStarted: 各手順の開始
+- CharacterNamesOutcome: 手順1の結果
+- MyGamesProgress、MyGamesSyncResult: 手順2の進捗と結果
+- EncounterProgress、EncounterSyncResult: 手順3の進捗と結果
+"""
+
+import sqlite3
+from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+
+import requests
+
+from er_encounter_search.api.client import ErApiClient
+from er_encounter_search.api.errors import ApiAuthError, ApiError, ApiRateLimitError
+from er_encounter_search.config import ApiKeyNotFoundError, ConfigError
+from er_encounter_search.core.character_names import (
+    NAMES_UPDATED,
+    CharacterNamesError,
+    DownloadSession,
+    refreshCharacterNames,
+)
+from er_encounter_search.core.encounter_sync import (
+    EncounterProgress,
+    EncounterSyncResult,
+    syncEncounters,
+)
+from er_encounter_search.core.my_games_sync import (
+    MyGamesProgress,
+    MyGamesSyncResult,
+    MyNicknameNotFoundError,
+    syncMyGames,
+)
+from er_encounter_search.store import repo
+from er_encounter_search.store.sync_lock import SyncLockedError
+
+STEP_COUNT = 3
+STEP_CHARACTER_NAMES = 1
+STEP_MY_GAMES = 2
+STEP_ENCOUNTERS = 3
+
+NICKNAME_MISSING_MESSAGE = (
+    "自分のニックネームが未設定です。"
+    "python -m er_encounter_search config --my-nickname <名前> で設定してください"
+)
+
+
+@dataclass(frozen=True)
+class SyncStepStarted:
+    """手順の開始。index は1始まり。"""
+
+    index: int
+    total: int
+    title: str
+
+
+@dataclass(frozen=True)
+class CharacterNamesOutcome:
+    """手順1の結果。取得に失敗したときは error に理由が入る。"""
+
+    status: str | None  # NAMES_UPDATED か NAMES_UNCHANGED。失敗したときは None
+    count: int  # 使える名前の件数(失敗したときは保存済みの件数)
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+    def describe(self) -> str:
+        if self.error is None:
+            label = "更新しました" if self.status == NAMES_UPDATED else "変更なし"
+            return f"キャラクター名: {label}({self.count} 件)"
+        fallback = "保存済みの名前を使います" if self.count > 0 else "検索では番号で表示します"
+        return f"キャラクター名を取得できませんでした({self.error})。{fallback}"
+
+
+@dataclass(frozen=True)
+class SyncAllResult:
+    """同期全体の結果。キャンセルで手前の手順で止まったときは、その先の結果は None。"""
+
+    names: CharacterNamesOutcome | None
+    my_games: MyGamesSyncResult | None
+    encounters: EncounterSyncResult | None
+    cancelled: bool
+
+
+type SyncEvent = (
+    SyncStepStarted
+    | CharacterNamesOutcome
+    | MyGamesProgress
+    | MyGamesSyncResult
+    | EncounterProgress
+    | EncounterSyncResult
+)
+
+
+def refreshCharacterNamesSafely(
+    client: ErApiClient,
+    conn: sqlite3.Connection,
+    *,
+    session_factory: Callable[[], AbstractContextManager[DownloadSession]],
+) -> CharacterNamesOutcome:
+    """キャラクター名を取り直す。失敗しても例外にせず、理由を結果に入れて返す。
+
+    ただし、認証エラーとレート制限は、このあとの同期も失敗するので、そのまま送出する。
+    """
+    try:
+        result = refreshCharacterNames(client, conn, session_factory=session_factory)
+    # 括弧なしで複数の例外を書く形(3.14 以降。ruff format がこうする)。どちらかなら送出し直す
+    except ApiAuthError, ApiRateLimitError:
+        raise
+    except (ApiError, CharacterNamesError) as error:
+        return CharacterNamesOutcome(None, repo.countCharacterNames(conn), str(error))
+    return CharacterNamesOutcome(result.status, result.count)
+
+
+def syncAll(
+    client: ErApiClient,
+    conn: sqlite3.Connection,
+    *,
+    my_nickname: str,
+    target_modes: Iterable[int],
+    full: bool,
+    session_factory: Callable[[], AbstractContextManager[DownloadSession]] = requests.Session,
+    should_cancel: Callable[[], bool] = lambda: False,
+    on_event: Callable[[SyncEvent], None] | None = None,
+) -> SyncAllResult:
+    """キャラクター名の確認、自分の試合一覧の同期、試合詳細の取得を続けて行う。
+
+    full が True なら自分の試合一覧を全体で読み直し(同期)、False なら差分だけを読む
+    (最新の情報を取得)。
+
+    キャンセルは、手順の合間と、各手順の区切り(ページや試合の合間)で受け付ける。
+    API のエラー(キャラクター名の取得で起きた、認証エラーとレート制限以外のものを除く)と
+    MyNicknameNotFoundError は、そのまま送出する。それまでに保存した分は残る。
+    """
+    modes = list(target_modes)
+    names: CharacterNamesOutcome | None = None
+    my_games: MyGamesSyncResult | None = None
+    encounters: EncounterSyncResult | None = None
+
+    def emit(event: SyncEvent) -> None:
+        if on_event is not None:
+            on_event(event)
+
+    def finish(cancelled: bool) -> SyncAllResult:
+        return SyncAllResult(names, my_games, encounters, cancelled)
+
+    if should_cancel():
+        return finish(True)
+    emit(SyncStepStarted(STEP_CHARACTER_NAMES, STEP_COUNT, "キャラクター名を確認します"))
+    names = refreshCharacterNamesSafely(client, conn, session_factory=session_factory)
+    emit(names)
+
+    if should_cancel():
+        return finish(True)
+    emit(SyncStepStarted(STEP_MY_GAMES, STEP_COUNT, describeMyGamesStep(full)))
+    my_games = syncMyGames(
+        client, conn, my_nickname, full=full, should_cancel=should_cancel, on_progress=emit
+    )
+    emit(my_games)
+
+    if my_games.cancelled or should_cancel():
+        return finish(True)
+    emit(SyncStepStarted(STEP_ENCOUNTERS, STEP_COUNT, f"試合詳細を取得します(対象モード: {modes})"))
+    encounters = syncEncounters(
+        client, conn, target_modes=modes, should_cancel=should_cancel, on_progress=emit
+    )
+    emit(encounters)
+    return finish(encounters.cancelled)
+
+
+def describeMyGamesStep(full: bool) -> str:
+    """手順2の見出し。"""
+    if full:
+        return "自分の試合一覧を、直近90日分すべて読み直します"
+    return "自分の試合一覧の、新しい分を取得します"
+
+
+def describeSyncError(error: Exception) -> str:
+    """同期を止めた例外を、画面や端末に出す文に直す(CLI と GUI で同じ文面にする)。
+
+    APIキーの値は、どの例外のメッセージにも入らない(client.py と config.py で出さない)。
+    """
+    if isinstance(
+        error, (ConfigError, ApiKeyNotFoundError, MyNicknameNotFoundError, SyncLockedError)
+    ):
+        return str(error)
+    if isinstance(error, ApiAuthError):
+        return f"認証エラー: {error}"
+    if isinstance(error, ApiRateLimitError):
+        return f"レート制限: {error}。時間をおいて再実行してください"
+    if isinstance(error, ApiError):
+        return f"API エラー: {error}。保存済みの分は残っています"
+    return describeUnexpectedError(error)
+
+
+def describeUnexpectedError(error: BaseException) -> str:
+    """想定外のエラーを、種類と内容だけの短い文にする(画面の状態の欄に出す)。"""
+    return f"予期しないエラー({type(error).__name__}): {error}"

@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./data/private/my_x_api_key.txt)",
+      "Edit(./data/private/my_x_api_key.txt)"
+    ]
+  }
+}

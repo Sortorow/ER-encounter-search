@@ -1,0 +1,248 @@
+import pytest
+
+from er_encounter_search.api.client import TransportResponse
+from er_encounter_search.api.errors import ApiAuthError
+from er_encounter_search.core.my_games_sync import MyNicknameNotFoundError, syncMyGames
+from er_encounter_search.store import db, repo
+from fakes import FakeErServer, makeClient, makeGameRow
+
+MY_NICKNAME = "Me"
+
+
+def makeGames(first_id: int, count: int) -> list[dict]:
+    """新しい順(game_id の降順)に並んだ試合の一覧を作る。"""
+    return [makeGameRow(first_id + count - 1 - i, nickname=MY_NICKNAME) for i in range(count)]
+
+
+@pytest.fixture
+def conn():
+    connection = db.openDb(":memory:")
+    yield connection
+    connection.close()
+
+
+def storedIds(conn) -> set[int]:
+    return {row["game_id"] for row in conn.execute("SELECT game_id FROM my_games")}
+
+
+def testInitialSyncReadsAllPages(conn):
+    server = FakeErServer({MY_NICKNAME: makeGames(1000000, 25)})
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME, now=lambda: "T1")
+
+    assert len(result.new_game_ids) == 25
+    assert result.pages_read == 3
+    assert result.backfill_done and not result.cancelled
+    assert storedIds(conn) == set(range(1000000, 1000025))
+    assert repo.getMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE) == "1"
+    assert repo.getMeta(conn, repo.META_LAST_SYNC_AT) == "T1"
+    assert server.countRequests("/v1/user/nickname") == 1
+    assert server.countRequests("/v1/user/games/uid/") == 3
+
+
+def testIncrementalSyncStopsAtFullyKnownPage(conn):
+    games = makeGames(1000000, 25)
+    server = FakeErServer({MY_NICKNAME: games})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+
+    # 新しい試合を3件、先頭に追加する
+    games[:0] = makeGames(1000025, 3)
+    server.requests.clear()
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+
+    assert sorted(result.new_game_ids) == [1000025, 1000026, 1000027]
+    # 1ページ目(新規3件+既存7件)、2ページ目(全部既存)で止まる
+    assert result.pages_read == 2
+    assert server.countRequests("/v1/user/games/uid/") == 2
+
+
+def testRerunAfterInterruptedInitialSyncFetchesRemainingPages(conn):
+    server = FakeErServer({MY_NICKNAME: makeGames(1000000, 25)})
+    first = syncMyGames(makeClient(server), conn, MY_NICKNAME, should_cancel=lambda: True)
+
+    assert first.cancelled
+    assert first.pages_read == 1
+    assert len(storedIds(conn)) == 10
+    assert repo.getMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE) is None
+    assert repo.getMeta(conn, repo.META_LAST_SYNC_AT) is None
+
+    # 新しい試合がなくても(1ページ目が全部既存でも)、初回が終わっていなければ最後まで読む
+    second = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert second.pages_read == 3
+    assert len(second.new_game_ids) == 15
+    assert storedIds(conn) == set(range(1000000, 1000025))
+    assert second.backfill_done
+
+
+def testExistingDetailStatusIsNotOverwritten(conn):
+    server = FakeErServer({MY_NICKNAME: makeGames(1000000, 5)})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    conn.execute("UPDATE my_games SET detail_status = 'complete', detail_attempts = 2")
+
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    statuses = {
+        (row["detail_status"], row["detail_attempts"])
+        for row in conn.execute("SELECT detail_status, detail_attempts FROM my_games")
+    }
+    assert statuses == {("complete", 2)}
+
+
+def testStoresNicknameTeamAndOffsetDatetime(conn):
+    game = makeGameRow(1000000, nickname=MY_NICKNAME, teamNumber=7, gameRank=3)
+    server = FakeErServer({MY_NICKNAME: [game]})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    row = conn.execute("SELECT * FROM my_games").fetchone()
+    assert row["my_nickname"] == MY_NICKNAME
+    assert row["my_team_number"] == 7
+    assert row["my_game_rank"] == 3
+    assert row["start_dtm"].endswith("+09:00")
+    assert row["detail_status"] == "none"
+
+
+def testNicknameNotFound(conn):
+    server = FakeErServer({MY_NICKNAME: makeGames(1000000, 3)})
+    with pytest.raises(MyNicknameNotFoundError):
+        syncMyGames(makeClient(server), conn, "SomeoneElse")
+    assert storedIds(conn) == set()
+    assert repo.getMeta(conn, repo.META_LAST_SYNC_AT) is None
+
+
+def testApiErrorMidwayKeepsSavedPages(conn):
+    server = FakeErServer({MY_NICKNAME: makeGames(1000000, 25)})
+    # 1回目: ニックネーム、2回目: 1ページ目、3回目: 2ページ目で 403
+    server.overrides[3] = TransportResponse(403, "")
+    with pytest.raises(ApiAuthError):
+        syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert len(storedIds(conn)) == 10
+    assert repo.getMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE) is None
+
+
+def testProgressIsReportedPerPage(conn):
+    server = FakeErServer({MY_NICKNAME: makeGames(1000000, 15)})
+    progress = []
+    syncMyGames(makeClient(server), conn, MY_NICKNAME, on_progress=progress.append)
+    assert [(p.pages_read, p.rows_read, p.new_count) for p in progress] == [
+        (1, 10, 10),
+        (2, 15, 15),
+    ]
+
+
+# ---- 差分(最新の情報を取得)と全体(同期)。削除した範囲の扱い(PLAN.md 13章) ----
+
+# makeGameRow は 2026-12-10 の、game_id % 1440 分の時刻にする。1000000 は 10:40、1分ずつ新しくなる
+# この日時より前(1000000〜1000009)を、削除した範囲にする
+DELETED_BEFORE = "2026-12-10T10:50:00+09:00"
+
+
+def deleteOldGames(conn) -> None:
+    """データの削除(core/data_deletion.py)の後と同じ状態にする。"""
+    with db.transaction(conn):
+        repo.deleteMyGamesBefore(conn, DELETED_BEFORE)
+        repo.setMeta(conn, repo.META_DELETED_BEFORE, DELETED_BEFORE)
+
+
+@pytest.fixture
+def synced_then_deleted(conn):
+    """25試合を取得した後、古い10試合を削除し、新しい試合を3件増やしたサーバー。"""
+    games = makeGames(1000000, 25)
+    server = FakeErServer({MY_NICKNAME: games})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    deleteOldGames(conn)
+    assert storedIds(conn) == set(range(1000010, 1000025))
+    games[:0] = makeGames(1000025, 3)
+    server.requests.clear()
+    return server
+
+
+def testUpdateDoesNotRefetchDeletedGames(conn, synced_then_deleted):
+    server = synced_then_deleted
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME, now=lambda: "T2")
+
+    assert sorted(result.new_game_ids) == [1000025, 1000026, 1000027]
+    # 1ページ目(新規3件+保存済み7件)、2ページ目(保存済み8件+削除した範囲2件)で止まる
+    assert result.pages_read == 2
+    assert result.skipped_deleted == 2
+    assert result.restored_count == 0
+    assert storedIds(conn) == set(range(1000010, 1000028))
+    # 削除した範囲の記録は残す(次の差分でも取り直さない)
+    assert repo.getMeta(conn, repo.META_DELETED_BEFORE) == DELETED_BEFORE
+    assert repo.getMeta(conn, repo.META_LAST_SYNC_AT) == "T2"
+
+
+def testUpdateStopsAtPageOfOnlyDeletedGames(conn):
+    server = FakeErServer({MY_NICKNAME: makeGames(1000000, 25)})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    # すべて削除した(今より前を削除した範囲にした)ことにする
+    with db.transaction(conn):
+        repo.deleteMyGamesBefore(conn, None)
+        repo.setMeta(conn, repo.META_DELETED_BEFORE, "2026-12-15T12:00:00+09:00")
+    server.requests.clear()
+
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    # 1ページ目がすべて削除した範囲なので、そこで止まり、何も保存しない
+    assert result.new_game_ids == []
+    assert result.pages_read == 1
+    assert result.skipped_deleted == 10
+    assert storedIds(conn) == set()
+
+
+def testUnfinishedInitialSyncStillSkipsDeletedGames(conn):
+    server = FakeErServer({MY_NICKNAME: makeGames(1000000, 25)})
+    # 初回を1ページ目で止め(新しい15件のうち10件を保存)、その後で古い範囲を削除した
+    syncMyGames(makeClient(server), conn, MY_NICKNAME, should_cancel=lambda: True)
+    deleteOldGames(conn)
+
+    # 初回の続きは最後まで読むが、削除した範囲は保存しない
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert result.pages_read == 3
+    assert result.backfill_done
+    assert result.skipped_deleted == 10
+    assert storedIds(conn) == set(range(1000010, 1000025))
+
+
+def testFullSyncRestoresDeletedGamesAndForgetsTheRange(conn, synced_then_deleted):
+    server = synced_then_deleted
+    progress = []
+    result = syncMyGames(
+        makeClient(server), conn, MY_NICKNAME, full=True, on_progress=progress.append
+    )
+
+    # 新しい試合があってもなくても、最後のページまで読む
+    assert result.pages_read == 3
+    assert [p.pages_read for p in progress] == [1, 2, 3]
+    assert result.restored_count == 10
+    assert len(result.new_game_ids) == 13  # 新しい3件+取り直した10件
+    assert storedIds(conn) == set(range(1000000, 1000028))
+    # 取り直した試合は、試合詳細もこれから取り直す
+    restored = conn.execute(
+        "SELECT DISTINCT detail_status FROM my_games WHERE game_id < 1000010"
+    ).fetchall()
+    assert [row["detail_status"] for row in restored] == [repo.DETAIL_NONE]
+    # 最後まで読めたので、削除した範囲の記録は消す
+    assert repo.getMeta(conn, repo.META_DELETED_BEFORE) is None
+
+
+def testFullSyncWithNothingNewStillReadsAllPages(conn):
+    server = FakeErServer({MY_NICKNAME: makeGames(1000000, 25)})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    server.requests.clear()
+
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME, full=True, now=lambda: "T3")
+    assert result.new_game_ids == []
+    assert result.pages_read == 3
+    assert server.countRequests("/v1/user/games/uid/") == 3
+    assert repo.getMeta(conn, repo.META_LAST_SYNC_AT) == "T3"
+
+
+def testCancelledFullSyncKeepsTheDeletedRange(conn, synced_then_deleted):
+    server = synced_then_deleted
+    result = syncMyGames(
+        makeClient(server), conn, MY_NICKNAME, full=True, should_cancel=lambda: True
+    )
+    assert result.cancelled
+    assert result.pages_read == 1
+    # 最後まで読んでいないので、記録は残す(残りは、次の同期で取り直す)
+    assert repo.getMeta(conn, repo.META_DELETED_BEFORE) == DELETED_BEFORE
+
+    rest = syncMyGames(makeClient(server), conn, MY_NICKNAME, full=True)
+    assert rest.restored_count == 10
+    assert repo.getMeta(conn, repo.META_DELETED_BEFORE) is None

@@ -1,0 +1,242 @@
+import time
+
+import pytest
+
+from er_encounter_search.api.models import UserGameRow
+from er_encounter_search.core.normalize import normalizeNickname
+from er_encounter_search.core.search_local import escapeLike, listEncounters, searchPlayers
+from er_encounter_search.store import db, repo
+
+# 文字列として比べると順番が逆になる日時(G2 が最も新しいが、文字列では G1 より前)
+G1_START = "2026-12-10T21:00:00+09:00"  # 12:00 UTC
+G2_START = "2026-12-10T13:00:00+00:00"  # 13:00 UTC(最も新しい)
+G3_START = "2026-12-10T08:00:00+00:00"  # 08:00 UTC(最も古い)
+
+
+@pytest.fixture
+def conn():
+    connection = db.openDb(":memory:")
+    yield connection
+    connection.close()
+
+
+def encounter(game_id: int, nickname: str, relation: str = "enemy", **overrides):
+    values = {
+        "game_id": game_id,
+        "nickname": nickname,
+        "nickname_norm": normalizeNickname(nickname),
+        "relation": relation,
+        "team_number": 2,
+        "character_num": 20,
+        "game_rank": 5,
+        "pre_made": 1,
+        "give_up": 0,
+        "ml_bot": False,
+        "is_ml_bot": False,
+        "bot_level": 0,
+    }
+    values.update(overrides)
+    return repo.EncounterRow(**values)
+
+
+def addGame(conn, game_id: int, start_dtm: str, rows, *, mode: int = 2, my_rank: int = 4):
+    my_row = UserGameRow(
+        game_id=game_id,
+        nickname="MyPlayer",
+        matching_mode=mode,
+        matching_team_mode=3,
+        season_id=0,
+        start_dtm=start_dtm,
+        character_num=10,
+        game_rank=my_rank,
+        team_number=1,
+        pre_made=1,
+        victory=0,
+        give_up=0,
+    )
+    with db.transaction(conn):
+        repo.insertMyGames(conn, [my_row], "T")
+        repo.replaceEncounters(conn, game_id, [row(game_id) for row in rows])
+
+
+def enc(nickname: str, relation: str = "enemy", **overrides):
+    """addGame に渡す参加者。game_id は addGame が埋める。"""
+    return lambda game_id: encounter(game_id, nickname, relation, **overrides)
+
+
+def names(results) -> list[str]:
+    return [result.nickname for result in results]
+
+
+def search(conn, query: str, exclude_bots: bool = True, **kwargs) -> list[str]:
+    return names(searchPlayers(conn, query, exclude_bots=exclude_bots, **kwargs))
+
+
+def testPartialMatchIgnoresWidthCaseAndSpaces(conn):
+    addGame(conn, 1, G1_START, [enc("Player01"), enc("player02"), enc("Other"), enc("ﾌﾟﾚｲﾔｰ")])
+
+    assert sorted(search(conn, "LAYER")) == ["Player01", "player02"]
+    assert search(conn, "ＰＬＡＹＥＲ０１") == ["Player01"]  # 全角
+    assert search(conn, " player01 ") == ["Player01"]  # 前後の空白
+    assert search(conn, "プレイ") == ["ﾌﾟﾚｲﾔｰ"]  # 半角カタカナで保存された名前
+    assert search(conn, "nobody") == []
+
+
+def testLikeSpecialCharactersAreMatchedLiterally(conn):
+    addGame(
+        conn,
+        1,
+        G1_START,
+        [enc("100%Win"), enc("1000Win"), enc("a_b"), enc("aXb"), enc("x\\y"), enc("xy")],
+    )
+
+    assert search(conn, "%") == ["100%Win"]
+    assert search(conn, "0%W") == ["100%Win"]
+    assert search(conn, "_") == ["a_b"]
+    assert search(conn, "a_b") == ["a_b"]
+    assert search(conn, "\\") == ["x\\y"]
+
+
+def testCountsAndLastMetAreComparedAsTime(conn):
+    # 最も新しい試合(G2)を、挿入順の真ん中に置く
+    addGame(conn, 1, G1_START, [enc("Player01", "ally")])
+    addGame(conn, 2, G2_START, [enc("Player01", "enemy")])
+    addGame(conn, 3, G3_START, [enc("Player01", "enemy")])
+
+    for query in ("Player01", "play"):  # 完全一致と部分一致の両方
+        [summary] = searchPlayers(conn, query, exclude_bots=True)
+        assert (summary.ally_count, summary.enemy_count) == (1, 2)
+        assert summary.last_met == G2_START
+
+
+def testExactMatchComesFirstThenNewestFirst(conn):
+    addGame(conn, 1, G3_START, [enc("Ann")])
+    addGame(conn, 2, G1_START, [enc("Anna")])
+    addGame(conn, 3, G2_START, [enc("Joanne")])
+
+    assert search(conn, "ann") == ["Ann", "Joanne", "Anna"]
+    assert search(conn, "an") == ["Joanne", "Anna", "Ann"]
+
+
+def testLimit(conn):
+    addGame(conn, 1, G3_START, [enc("p1")])
+    addGame(conn, 2, G1_START, [enc("p2")])
+    addGame(conn, 3, G2_START, [enc("p3")])
+    assert search(conn, "p", limit=2) == ["p3", "p2"]
+
+
+@pytest.mark.parametrize("query", ["", "   ", "　"])
+def testBlankQueryReturnsNothing(conn, query):
+    addGame(conn, 1, G1_START, [enc("Player01")])
+    assert search(conn, query) == []
+
+
+def testExcludeBots(conn):
+    addGame(
+        conn,
+        1,
+        G1_START,
+        [
+            enc("xBotA", ml_bot=True, is_ml_bot=True),
+            enc("xBotB", ml_bot=False, is_ml_bot=True),  # どちらか一方が true なら bot
+            enc("xHuman", ml_bot=None, is_ml_bot=None),  # 値がなければ bot ではない
+            enc("xMixed", "ally", ml_bot=True, is_ml_bot=True),
+        ],
+    )
+    addGame(conn, 2, G2_START, [enc("xMixed", "enemy")])
+
+    assert sorted(search(conn, "x", exclude_bots=True)) == ["xHuman", "xMixed"]
+    assert sorted(search(conn, "x", exclude_bots=False)) == ["xBotA", "xBotB", "xHuman", "xMixed"]
+    # bot の行だけが除かれ、同じ名前の人間の行は数える
+    [mixed] = searchPlayers(conn, "xMixed", exclude_bots=True)
+    assert (mixed.ally_count, mixed.enemy_count) == (0, 1)
+
+
+def testListEncountersNewestFirstWithDetails(conn):
+    addGame(
+        conn,
+        1,
+        G1_START,
+        [enc("Player01", "ally", character_num=7, game_rank=3, pre_made=2)],
+        mode=3,
+        my_rank=3,
+    )
+    addGame(conn, 2, G2_START, [enc("Player01", "enemy")])
+    addGame(conn, 3, G3_START, [enc("Player01", "enemy"), enc("Other")])
+
+    details = listEncounters(conn, "Player01", exclude_bots=True)
+    assert [detail.game_id for detail in details] == [2, 1, 3]
+    first_game = details[1]
+    assert (
+        first_game.start_dtm,
+        first_game.matching_mode,
+        first_game.relation,
+        first_game.character_num,
+        first_game.game_rank,
+        first_game.pre_made,
+        first_game.my_character_num,
+        first_game.my_game_rank,
+    ) == (G1_START, 3, "ally", 7, 3, 2, 10, 3)
+    # 要約から選んだ名前で引くので、完全一致(大文字と小文字も区別する)
+    assert listEncounters(conn, "player01", exclude_bots=True) == []
+
+
+def testListEncountersExcludesBots(conn):
+    addGame(conn, 1, G1_START, [enc("BotA", ml_bot=True, is_ml_bot=True)])
+    assert listEncounters(conn, "BotA", exclude_bots=True) == []
+    assert len(listEncounters(conn, "BotA", exclude_bots=False)) == 1
+
+
+def testListEncountersAddsCharacterNameWhenKnown(conn):
+    addGame(conn, 1, G1_START, [enc("Player01", character_num=19)])
+    addGame(conn, 2, G2_START, [enc("Player01", character_num=93)])
+    addGame(conn, 3, G3_START, [enc("Player01", character_num=None)])
+
+    # 名前を取得する前は、すべて None(番号はそのまま)
+    details = listEncounters(conn, "Player01", exclude_bots=True)
+    assert [(d.character_num, d.character_name) for d in details] == [
+        (93, None),
+        (19, None),
+        (None, None),
+    ]
+
+    with db.transaction(conn):
+        repo.replaceCharacterNames(conn, {19: "エマ", 88: "ビヒョン"}, "https://a.invalid/1.txt")
+    details = listEncounters(conn, "Player01", exclude_bots=True)
+    # 名前がない番号(新しいキャラクターなど)は None のまま。行は減らない
+    assert [(d.character_num, d.character_name) for d in details] == [
+        (93, None),
+        (19, "エマ"),
+        (None, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("abc", "abc"), ("100%", "100\\%"), ("a_b", "a\\_b"), ("x\\y", "x\\\\y")],
+)
+def testEscapeLike(raw, expected):
+    assert escapeLike(raw) == expected
+
+
+def testSearchWorksWhileAnotherConnectionIsWriting(tmp_path):
+    """GUI では、同期のスレッドが書き込み中でも、画面の接続で検索できる(WAL。PLAN.md 2.3節)。"""
+    path = tmp_path / "encounters.db"
+    writer = db.openDb(path)
+    reader = db.openDb(path)
+    try:
+        assert reader.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        addGame(writer, 1, G1_START, [enc("Player01")])
+        # 同期のスレッドが、トランザクションを開いたまま書いている途中
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            repo.replaceEncounters(writer, 1, [encounter(1, "Player01"), encounter(1, "Player02")])
+            started = time.monotonic()
+            # 確定済みの内容で、待たずに答える(busy_timeout の5秒を待っていない)
+            assert search(reader, "player") == ["Player01"]
+            assert time.monotonic() - started < 1.0
+        finally:
+            writer.execute("ROLLBACK")
+    finally:
+        reader.close()
+        writer.close()

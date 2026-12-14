@@ -1,0 +1,782 @@
+"""画面(gui/app.py)のテスト。ウィンドウは隠したまま動かす。実際の API は呼ばない。
+
+Tk を起動できない環境(画面のない CI など)では、スキップする。
+"""
+
+import sys
+import threading
+import time
+import tkinter as tk
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from tkinter import ttk
+
+import pytest
+
+from er_encounter_search import config as config_module
+from er_encounter_search.api.client import TransportResponse
+from er_encounter_search.config import AppConfig, getConfigPath, loadConfig, saveConfig
+from er_encounter_search.gui.app import (
+    EMPTY_QUERY_MESSAGE,
+    NAMES_MISSING_MESSAGE,
+    NICKNAME_MISSING_MESSAGE,
+    NO_DATA_MESSAGE,
+    NO_SELECTION_MESSAGE,
+    EncounterApp,
+)
+from er_encounter_search.store import db, repo
+from er_encounter_search.store.sync_lock import (
+    SYNC_LOCKED_MESSAGE,
+    SyncLockedError,
+    acquireSyncLock,
+)
+from er_encounter_search.time_util import nowDatetime
+from fakes import (
+    FIXTURE_MY_NICKNAME,
+    FIXTURE_RANK_GAME_ID,
+    L10N_URL_V1,
+    FakeDownloadServer,
+    HookedTransport,
+    loadL10nSample,
+    makeClient,
+    makeFixtureServer,
+)
+
+SECRET = "gui-secret-key-value"
+PUMP_TIMEOUT_SEC = 10
+
+
+@pytest.fixture
+def tk_root():
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(f"Tk を起動できません: {error}")
+    root.withdraw()
+    yield root
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass  # テストの中で閉じた
+
+
+@pytest.fixture
+def isolated(tmp_path, monkeypatch):
+    """設定の保存先とアプリのルートを一時フォルダに差し替える(本物のキーのファイルに触れない)。"""
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setattr(config_module, "getAppRoot", lambda: tmp_path / "app")
+    monkeypatch.delenv("ER_API_KEY", raising=False)
+    return tmp_path
+
+
+@pytest.fixture
+def configured(isolated, monkeypatch):
+    """自分のニックネームとキーを設定した状態。"""
+    saveConfig(AppConfig(my_nickname=FIXTURE_MY_NICKNAME), getConfigPath())
+    monkeypatch.setenv("ER_API_KEY", SECRET)
+    return isolated
+
+
+class Harness:
+    """画面と、偽のサーバー・ダウンロード先をまとめたもの。"""
+
+    def __init__(
+        self,
+        root: tk.Tk,
+        server,
+        transport=None,
+        now_offset=timedelta(hours=2),
+        *,
+        now=None,
+        confirm=None,
+    ):
+        self.root = root
+        self.server = server
+        self.downloads = FakeDownloadServer({L10N_URL_V1: loadL10nSample()})
+        self.received_keys: list[str] = []
+        self.rate_limiters: list = []
+        transport = transport if transport is not None else server
+
+        def clientFactory(api_key, rate_limiter):
+            self.received_keys.append(api_key)
+            self.rate_limiters.append(rate_limiter)
+            return makeClient(transport)
+
+        # 最終同期の「○時間前」を確かめるため、画面の時計だけ進める(既定は2時間)
+        self.app = EncounterApp(
+            root,
+            client_factory=clientFactory,
+            session_factory=lambda: self.downloads,
+            now=now if now is not None else (lambda: nowDatetime() + now_offset),
+            confirm_deletion=confirm,
+        )
+
+    def openSettings(self):
+        """設定のウィンドウを開く。テスト中に画面に出ないように、すぐ隠す。"""
+        self.app.openSettings()
+        dialog = self.app.settings_dialog
+        assert dialog is not None
+        dialog.window.withdraw()
+        return dialog
+
+    def pumpUntil(self, condition: Callable[[], bool]) -> None:
+        """条件を満たすまで、Tk のイベント(after の呼び出しなど)を処理する。"""
+        deadline = time.monotonic() + PUMP_TIMEOUT_SEC
+        while not condition():
+            if time.monotonic() > deadline:
+                raise AssertionError("時間内に条件を満たしませんでした")
+            try:
+                self.root.update()
+            except tk.TclError:
+                # 画面がウィンドウを閉じた
+                if condition():
+                    return
+                raise
+            time.sleep(0.01)
+
+    def syncToEnd(self) -> None:
+        self.app.startSync()
+        assert self.app.syncing
+        self.pumpUntil(lambda: not self.app.syncing)
+
+    def search(self, query: str) -> None:
+        self.app.query_var.set(query)
+        # 入力の200ms 後に走る検索を、待たずに実行する
+        self.app.runSearch()
+
+    def summaryRows(self) -> list[tuple[str, ...]]:
+        tree = self.app.summary_tree
+        return [tuple(str(v) for v in tree.item(iid, "values")) for iid in tree.get_children()]
+
+    def detailRows(self) -> list[tuple[str, ...]]:
+        tree = self.app.detail_tree
+        return [tuple(str(v) for v in tree.item(iid, "values")) for iid in tree.get_children()]
+
+    def texts(self) -> list[str]:
+        app = self.app
+        return [
+            var.get()
+            for var in (
+                app.status_var,
+                app.result_var,
+                app.last_sync_var,
+                app.detail_title_var,
+                app.names_hint_var,
+            )
+        ]
+
+
+def widgetTexts(widget: tk.Misc) -> list[str]:
+    """ウィンドウの中のラベルの文字と入力欄の中身を、すべて集める。"""
+    texts = []
+    for child in widget.winfo_children():
+        if isinstance(child, ttk.Entry):
+            texts.append(child.get())
+        else:
+            try:
+                texts.append(str(child.cget("text")))
+            except tk.TclError:
+                pass  # text を持たない部品(Frame など)
+        texts.extend(widgetTexts(child))
+    return texts
+
+
+def setLastSync(app, days_ago: int) -> None:
+    value = (nowDatetime() - timedelta(days=days_ago)).replace(microsecond=0).isoformat()
+    with db.transaction(app.conn):
+        repo.setMeta(app.conn, repo.META_LAST_SYNC_AT, value)
+    app.refreshLastSync()
+
+
+class Gate:
+    """同期のスレッドを、指定した URL の手前で止めておくための仕掛け。"""
+
+    def __init__(self, url_part: str):
+        self.url_part = url_part
+        self.reached = threading.Event()
+        self.released = threading.Event()
+
+    def __call__(self, url: str) -> None:
+        if self.url_part in url and not self.released.is_set():
+            self.reached.set()
+            assert self.released.wait(PUMP_TIMEOUT_SEC)
+
+
+def testStartupWithoutDataShowsGuidance(isolated, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    app = harness.app
+    assert app.result_var.get() == NO_DATA_MESSAGE
+    assert app.last_sync_var.get() == "最終同期: まだ同期していません"
+    assert app.names_hint_var.get() == NAMES_MISSING_MESSAGE
+    assert app.detail_title_var.get() == NO_SELECTION_MESSAGE
+    assert str(app.update_button["state"]) == "normal"
+    assert str(app.sync_button["state"]) == "normal"
+    assert str(app.cancel_button["state"]) == "disabled"
+
+
+def testSyncThenSearchShowsGamesWithCharacterNames(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    app = harness.app
+    harness.syncToEnd()
+
+    status = app.status_var.get()
+    assert status.startswith("同期が終わりました")
+    assert "自分の試合: 新規 20 件" in status
+    assert "試合詳細: 確定 2 件、保留 0 件、失敗 17 件" in status
+    assert app.last_sync_var.get().endswith("(2時間前)")
+    assert app.names_hint_var.get() == ""
+    assert str(app.sync_button["state"]) == "normal"
+    assert str(app.cancel_button["state"]) == "disabled"
+    assert harness.received_keys == [SECRET]
+
+    # 入力欄が空なら、入力を促す
+    assert app.result_var.get() == EMPTY_QUERY_MESSAGE
+
+    # 1人だけ見つかったときは、その人を選んで試合の一覧を出す
+    harness.search("player09")
+    assert app.result_var.get() == "1 人(bot を除く。完全一致の名前が先頭)"
+    assert harness.summaryRows() == [("Player09", "1", "0", "2026-12-07 20:17")]
+    assert app.detail_title_var.get() == "Player09 と同じだった試合(1 件、新しい順)"
+    assert harness.detailRows() == [
+        ("2026-12-07 20:17", "Rank", "味方", "ビヒョン", "#5", "#5", "ソロ")
+    ]
+
+    # キーの値は、画面のどこにも出さない
+    assert not any(SECRET in text for text in harness.texts())
+
+
+def testSelectingAnotherPlayerShowsTheirGames(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    harness.syncToEnd()
+    harness.search("player0")
+    app = harness.app
+    assert len(harness.summaryRows()) == 9
+    # 複数見つかったときは、選ぶまで試合の一覧を出さない
+    assert harness.detailRows() == []
+    assert app.detail_title_var.get() == NO_SELECTION_MESSAGE
+
+    app.summary_tree.selection_set("0")
+    harness.pumpUntil(lambda: harness.detailRows() != [])
+    nickname = harness.summaryRows()[0][0]
+    assert app.detail_title_var.get().startswith(f"{nickname} と同じだった試合")
+
+    # 選んだ人が検索結果に残っていれば、選んだままにする
+    harness.search(nickname)
+    assert harness.detailRows() != []
+    assert app.detail_title_var.get().startswith(f"{nickname} と同じだった試合")
+
+
+def testSearchWaitsUntilTypingPauses(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer(only_detailed=True))
+    app = harness.app
+    calls = []
+    app.runSearch = lambda: calls.append(app.query_var.get())
+
+    for text in ("p", "pl", "pla"):
+        app.query_var.set(text)
+    started = time.monotonic()
+    harness.pumpUntil(lambda: time.monotonic() - started > 0.5)
+    # 続けて打った3文字に対して、検索は最後の1回だけ
+    assert calls == ["pla"]
+
+
+def testSearchWorksDuringSyncAndCancelStopsIt(configured, tk_root):
+    server = makeFixtureServer(only_detailed=True)
+    gate = Gate("/v1/user/games/uid/")
+    harness = Harness(tk_root, server, HookedTransport(server, gate))
+    app = harness.app
+    # 1回目: そのまま最後まで同期する
+    gate.released.set()
+    harness.syncToEnd()
+
+    # 2回目: 自分の試合一覧を取りに行くところで、同期のスレッドを止めておく
+    gate.released.clear()
+    gate.reached.clear()
+    server.requests.clear()
+    app.startSync()
+    harness.pumpUntil(gate.reached.is_set)
+    harness.pumpUntil(lambda: app.status_var.get().startswith("[2/3]"))
+    assert app.syncing
+
+    # 同期中でも、画面は固まらずに検索できる
+    harness.search("player09")
+    assert harness.summaryRows()[0][0] == "Player09"
+    assert harness.detailRows() != []
+
+    app.cancelSync()
+    assert app.status_var.get().startswith("キャンセルしています")
+    assert str(app.cancel_button["state"]) == "disabled"
+    gate.released.set()
+    harness.pumpUntil(lambda: not app.syncing)
+
+    assert app.status_var.get().startswith("同期をキャンセルしました")
+    # キャンセルしたので、試合詳細は取りに行かない
+    assert server.countRequests("/v1/games/") == 0
+    assert str(app.sync_button["state"]) == "normal"
+    # 続けて同期しても、同じレート制限のバケットを使う(毎秒の上限を超えない)
+    assert harness.rate_limiters[0] is harness.rate_limiters[1]
+
+
+def testNamesHintClearsAsSoonAsNamesAreSaved(configured, tk_root):
+    server = makeFixtureServer(only_detailed=True)
+    gate = Gate("/v1/user/games/uid/")
+    harness = Harness(tk_root, server, HookedTransport(server, gate))
+    app = harness.app
+    assert app.names_hint_var.get() == NAMES_MISSING_MESSAGE
+
+    app.startSync()
+    harness.pumpUntil(gate.reached.is_set)
+    # 手順1で名前を保存した後なので、同期の途中でも案内は消える
+    harness.pumpUntil(lambda: app.names_hint_var.get() == "")
+    assert app.syncing
+
+    gate.released.set()
+    harness.pumpUntil(lambda: not app.syncing)
+
+
+def testCloseDuringSyncWaitsForSyncToStop(configured, tk_root):
+    server = makeFixtureServer(only_detailed=True)
+    gate = Gate("/v1/user/games/uid/")
+    harness = Harness(tk_root, server, HookedTransport(server, gate))
+    app = harness.app
+    app.startSync()
+    harness.pumpUntil(gate.reached.is_set)
+
+    app.onClose()
+    assert not app.destroyed
+    assert "止まったらウィンドウを閉じます" in app.status_var.get()
+
+    gate.released.set()
+    harness.pumpUntil(lambda: app.destroyed)
+    assert app.conn is None
+
+
+def testSecondCloseDoesNotWait(configured, tk_root):
+    server = makeFixtureServer(only_detailed=True)
+    gate = Gate("/v1/user/games/uid/")
+    harness = Harness(tk_root, server, HookedTransport(server, gate))
+    app = harness.app
+    app.startSync()
+    harness.pumpUntil(gate.reached.is_set)
+    worker = app._worker
+
+    db_path = app.db_path
+    app.onClose()
+    app.onClose()
+    assert app.destroyed
+    # ウィンドウを閉じても、同期のスレッドが API を呼び終わるまでは、ロックを持ち続ける
+    # (閉じてすぐ別の画面で同期を始めると、通信が重なるため)
+    with pytest.raises(SyncLockedError):
+        acquireSyncLock(db_path)
+    # 後片付け: 止めておいた同期のスレッドを終わらせる
+    gate.released.set()
+    worker.join(PUMP_TIMEOUT_SEC)
+    assert not worker.isAlive()
+    acquireSyncLock(db_path).release()
+
+
+@pytest.mark.parametrize(
+    ("full", "step_label", "list_requests", "finished"),
+    [
+        (False, "自分の試合一覧の、新しい分を取得しています", 1, "最新の情報を取得しました"),
+        (True, "自分の試合一覧を、直近90日分すべて読み直しています", 2, "同期が終わりました"),
+    ],
+)
+def testUpdateAndSyncButtonsReadMyGamesDifferently(
+    configured, tk_root, full, step_label, list_requests, finished
+):
+    # 一覧は2ページ(20件)。1回目の同期で全部保存済みにしておく
+    server = makeFixtureServer()
+    gate = Gate("/v1/user/games/uid/")
+    harness = Harness(tk_root, server, HookedTransport(server, gate))
+    app = harness.app
+    gate.released.set()
+    harness.syncToEnd()
+
+    gate.released.clear()
+    gate.reached.clear()
+    server.requests.clear()
+    if full:
+        app.startSync()
+    else:
+        app.startUpdate()
+    assert app.status_var.get() == ("同期を始めます" if full else "最新の情報を取得します")
+    harness.pumpUntil(gate.reached.is_set)
+    harness.pumpUntil(lambda: app.status_var.get().startswith("[2/3]"))
+    assert app.status_var.get() == f"[2/3] {step_label}"
+    # 同期中は、どちらのボタンも押せない
+    assert str(app.update_button["state"]) == "disabled"
+    assert str(app.sync_button["state"]) == "disabled"
+
+    gate.released.set()
+    harness.pumpUntil(lambda: not app.syncing)
+    status = app.status_var.get()
+    assert status.startswith(finished)
+    assert "自分の試合: 新規 0 件" in status
+    assert server.countRequests("/v1/user/games/uid/") == list_requests
+    assert str(app.update_button["state"]) == "normal"
+    assert str(app.sync_button["state"]) == "normal"
+
+
+def testCancelledUpdateSaysWhichButtonToPress(configured, tk_root):
+    server = makeFixtureServer(only_detailed=True)
+    gate = Gate("/v1/user/games/uid/")
+    harness = Harness(tk_root, server, HookedTransport(server, gate))
+    app = harness.app
+    app.startUpdate()
+    harness.pumpUntil(gate.reached.is_set)
+    app.cancelSync()
+    gate.released.set()
+    harness.pumpUntil(lambda: not app.syncing)
+    assert app.status_var.get().startswith(
+        "最新の情報の取得をキャンセルしました。"
+        "もう一度 [最新の情報を取得] を押すと、続きから取得します"
+    )
+
+
+def testSyncDoesNotStartWhileAnotherProcessSyncs(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    app = harness.app
+    # 別の画面か CLI が同期していることにする
+    with acquireSyncLock(app.db_path):
+        app.startSync()
+        assert not app.syncing
+        assert app.status_var.get() == SYNC_LOCKED_MESSAGE
+        assert str(app.status_label["style"]) == "Error.TLabel"
+        assert str(app.sync_button["state"]) == "normal"
+        assert harness.server.requests == []
+
+    # 向こうが終われば同期できる。終わったらロックを外している
+    harness.syncToEnd()
+    assert app.status_var.get().startswith("同期が終わりました")
+    acquireSyncLock(app.db_path).release()
+
+
+def testSyncHoldsTheLockUntilItEnds(configured, tk_root):
+    server = makeFixtureServer(only_detailed=True)
+    gate = Gate("/v1/user/games/uid/")
+    harness = Harness(tk_root, server, HookedTransport(server, gate))
+    app = harness.app
+    app.startSync()
+    harness.pumpUntil(gate.reached.is_set)
+    with pytest.raises(SyncLockedError):
+        acquireSyncLock(app.db_path)
+
+    gate.released.set()
+    harness.pumpUntil(lambda: not app.syncing)
+    acquireSyncLock(app.db_path).release()
+
+
+@pytest.mark.parametrize("has_console", [True, False])
+def testUnexpectedErrorInCallbackIsShownInStatus(isolated, tk_root, monkeypatch, has_console):
+    harness = Harness(tk_root, makeFixtureServer())
+    if not has_console:
+        # exe(端末なし)では sys.stderr が None になる
+        monkeypatch.setattr(sys, "stderr", None)
+
+    def brokenCallback():
+        raise RuntimeError("boom")
+
+    tk_root.after(0, brokenCallback)
+    harness.pumpUntil(lambda: "予期しないエラー" in harness.app.status_var.get())
+    assert harness.app.status_var.get() == "予期しないエラー(RuntimeError): boom"
+    assert str(harness.app.status_label["style"]) == "Error.TLabel"
+
+
+def testSyncWithoutNicknameShowsGuidance(isolated, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    harness.app.startSync()
+    assert not harness.app.syncing
+    assert harness.app.status_var.get() == NICKNAME_MISSING_MESSAGE
+    # 画面では CLI のコマンドではなく [設定] を案内する(exe では python -m が使えない)
+    assert "[設定]" in NICKNAME_MISSING_MESSAGE
+    assert "python -m" not in NICKNAME_MISSING_MESSAGE
+    assert harness.server.requests == []
+
+
+def testSyncWithoutKeyShowsWhereItLooked(isolated, tk_root):
+    saveConfig(AppConfig(my_nickname=FIXTURE_MY_NICKNAME), getConfigPath())
+    harness = Harness(tk_root, makeFixtureServer())
+    harness.app.startSync()
+    assert not harness.app.syncing
+    assert harness.app.status_var.get().startswith("APIキーが見つかりません")
+    assert harness.server.requests == []
+
+
+def testAuthErrorStopsSyncWithMessage(configured, tk_root):
+    server = makeFixtureServer()
+    server.overrides[1] = TransportResponse(403, "")
+    harness = Harness(tk_root, server)
+    harness.syncToEnd()
+    assert harness.app.status_var.get().startswith("同期を中断しました。認証エラー: 403")
+    assert str(harness.app.sync_button["state"]) == "normal"
+    assert server.countRequests("/v1/user/") == 0
+
+
+def testCharacterNamesFailureIsShownAfterSync(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer(only_detailed=True))
+    harness.downloads.files.clear()  # ダウンロード先が 404 を返す
+    harness.syncToEnd()
+    status = harness.app.status_var.get()
+    assert status.startswith("同期が終わりました")
+    assert "キャラクター名を取得できませんでした" in status
+    assert harness.app.names_hint_var.get() == NAMES_MISSING_MESSAGE
+
+    # 名前がないキャラクターは、番号で表示する
+    harness.search("player09")
+    assert harness.detailRows()[0][3] == "88"
+
+
+# ---- 設定画面(A4-2) ----
+
+
+def makeServerWithBot():
+    """Rank の試合の Player01 を bot にした偽のサーバー。"""
+    server = makeFixtureServer(only_detailed=True)
+    for row in server.game_details[FIXTURE_RANK_GAME_ID]:
+        if row["nickname"] == "Player01":
+            row.update(mlbot=True, isMLBot=True, botLevel=80, preMade=0)
+    return server
+
+
+def testSettingsShowWhereTheKeyIsButNeverItsValue(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    dialog = harness.openSettings()
+
+    texts = widgetTexts(dialog.window)
+    assert "見つかりました(環境変数 ER_API_KEY)" in texts
+    assert str(getConfigPath()) in texts
+    assert not any(SECRET in text for text in texts)
+    # 今の設定が入っている
+    assert dialog.nickname_var.get() == FIXTURE_MY_NICKNAME
+    assert dialog.rate_var.get() == "1"
+    assert {mode: var.get() for mode, var in dialog.mode_vars.items()} == {2: True, 3: True}
+    assert dialog.exclude_bots_var.get() is True
+
+    dialog.close()
+    assert harness.app.settings_dialog is None
+
+
+def testSavingSettingsWritesConfigAndRerunsSearch(configured, tk_root):
+    harness = Harness(tk_root, makeServerWithBot())
+    app = harness.app
+    harness.syncToEnd()
+    harness.search("Player01")
+    assert app.result_var.get() == "見つかりませんでした(bot を除く)"
+
+    dialog = harness.openSettings()
+    dialog.exclude_bots_var.set(False)
+    dialog.rate_var.set("0.5")
+    dialog.save()
+
+    assert dialog.closed
+    assert app.settings_dialog is None
+    assert app.status_var.get() == "設定を保存しました"
+    saved = loadConfig(getConfigPath())
+    assert (saved.exclude_bots, saved.rate_per_sec) == (False, 0.5)
+    assert saved.my_nickname == FIXTURE_MY_NICKNAME
+    # bot を含めるようにしたので、検索をやり直して見つかる
+    assert app.result_var.get().startswith("1 人(bot を含む")
+    assert harness.detailRows()[0][6] == "-"  # bot の参加形態
+
+
+def testInvalidSettingsAreNotSaved(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    dialog = harness.openSettings()
+    dialog.rate_var.set("10")
+    dialog.save()
+
+    assert "0.1〜1 で入力してください" in dialog.error_var.get()
+    assert not dialog.closed
+    assert loadConfig(getConfigPath()).rate_per_sec == 1.0
+    dialog.close()
+
+
+def testNicknameSetInSettingsIsUsedBySync(isolated, monkeypatch, tk_root):
+    monkeypatch.setenv("ER_API_KEY", SECRET)
+    harness = Harness(tk_root, makeFixtureServer(only_detailed=True))
+    dialog = harness.openSettings()
+    assert dialog.nickname_var.get() == ""
+    dialog.nickname_var.set(f" {FIXTURE_MY_NICKNAME} ")
+    dialog.save()
+
+    harness.syncToEnd()
+    assert harness.app.status_var.get().startswith("同期が終わりました")
+    assert harness.server.countRequests("/v1/user/nickname") == 1
+
+
+def testSettingsCannotBeOpenedDuringSync(configured, tk_root):
+    server = makeFixtureServer(only_detailed=True)
+    gate = Gate("/v1/user/games/uid/")
+    harness = Harness(tk_root, server, HookedTransport(server, gate))
+    app = harness.app
+    app.startSync()
+    harness.pumpUntil(gate.reached.is_set)
+
+    assert str(app.settings_button["state"]) == "disabled"
+    app.openSettings()
+    assert app.settings_dialog is None
+
+    gate.released.set()
+    harness.pumpUntil(lambda: not app.syncing)
+    assert str(app.settings_button["state"]) == "normal"
+
+
+def testSyncDoesNotStartWhileSettingsAreOpen(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    dialog = harness.openSettings()
+    harness.app.startSync()
+    assert not harness.app.syncing
+    assert harness.server.requests == []
+    dialog.close()
+
+
+# ---- 最終同期から80日を超えたときの警告(A4-2) ----
+
+
+@pytest.mark.parametrize(("days_ago", "warned"), [(79, False), (81, True), (95, True)])
+def testStaleSyncWarning(configured, tk_root, days_ago, warned):
+    # 画面の時計は2時間進めてあるので、79日前は「79日と2時間」で、まだ80日を超えていない
+    harness = Harness(tk_root, makeFixtureServer())
+    app = harness.app
+    setLastSync(app, days_ago)
+
+    assert app.last_sync_var.get().endswith(f"({days_ago}日前)")
+    if warned:
+        assert app.sync_warning_var.get().endswith("早めに最新の情報を取得してください")
+        assert str(app.last_sync_label.cget("style")) == "Error.TLabel"
+        assert app.sync_warning_label.winfo_manager() == "grid"
+    else:
+        assert app.sync_warning_var.get() == ""
+        assert str(app.last_sync_label.cget("style")) == "TLabel"
+        assert app.sync_warning_label.winfo_manager() == ""
+
+
+def testStaleSyncWarningDisappearsAfterSync(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer(only_detailed=True))
+    app = harness.app
+    setLastSync(app, 85)
+    assert app.sync_warning_var.get() != ""
+
+    harness.syncToEnd()
+    assert app.sync_warning_var.get() == ""
+    assert app.last_sync_var.get().endswith("(2時間前)")
+
+
+# ---- データの削除(設定のウィンドウ) ----
+
+# フィクスチャの試合は 2026-12-07〜12。「今」を固定して、日数の範囲が日付で変わらないようにする
+FIXED_NOW = datetime.fromisoformat("2026-12-15T12:00:00+09:00")
+
+
+class ConfirmRecorder:
+    """削除の確認のダイアログの代わり。聞かれた文を記録し、決めておいた答えを返す。"""
+
+    def __init__(self, answer: bool):
+        self.answer = answer
+        self.asked: list[tuple[str, str]] = []
+
+    def __call__(self, title: str, message: str) -> bool:
+        self.asked.append((title, message))
+        return self.answer
+
+
+def syncedHarness(tk_root, confirm: ConfirmRecorder) -> Harness:
+    harness = Harness(tk_root, makeFixtureServer(), now=lambda: FIXED_NOW, confirm=confirm)
+    harness.syncToEnd()
+    harness.search("player09")
+    assert harness.summaryRows()[0][0] == "Player09"
+    return harness
+
+
+def testSettingsShowWhatWouldBeDeleted(configured, tk_root):
+    harness = syncedHarness(tk_root, ConfirmRecorder(False))
+    dialog = harness.openSettings()
+
+    # 初期値は「365日より前」。フィクスチャの試合は新しいので、対象はない
+    assert dialog.deletion_mode_var.get() == "older"
+    assert dialog.deletion_days_var.get() == "365"
+    assert dialog.deletion_target_var.get() == (
+        "対象: 2025-12-15 12:00 より前の試合 0 件(参加者 延べ 0 人)"
+    )
+    assert str(dialog.delete_button["state"]) == "disabled"
+
+    # 5日より前は、12-07 の Rank の3試合(詳細があるのは1試合で、参加者は23人)
+    dialog.deletion_days_var.set("5")
+    assert dialog.deletion_target_var.get() == (
+        "対象: 2026-12-10 12:00 より前の試合 3 件(参加者 延べ 23 人)"
+    )
+    assert str(dialog.delete_button["state"]) == "normal"
+
+    dialog.deletion_mode_var.set("all")
+    assert dialog.deletion_target_var.get() == "対象: すべての試合 20 件(参加者 延べ 43 人)"
+
+    # 不正な日数は、その場で知らせて、削除できなくする
+    dialog.deletion_mode_var.set("older")
+    dialog.deletion_days_var.set("abc")
+    assert dialog.deletion_target_var.get() == "日数は1以上の整数で入力してください"
+    assert str(dialog.deletion_target_label["style"]) == "Error.TLabel"
+    assert str(dialog.delete_button["state"]) == "disabled"
+    dialog.close()
+
+
+def testDeleteFromSettingsAsksFirstThenDeletes(configured, tk_root):
+    confirm = ConfirmRecorder(False)
+    harness = syncedHarness(tk_root, confirm)
+    app = harness.app
+    dialog = harness.openSettings()
+    dialog.deletion_mode_var.set("all")
+
+    # [いいえ] なら何も消さない
+    dialog.deleteSelected()
+    title, message = confirm.asked[0]
+    assert title == "データの削除"
+    assert message.startswith("すべての試合 20 件(参加者 延べ 43 人)を削除します。元に戻せません。")
+    assert "「最新の情報を取得」では、削除した試合は取り直しません。" in message
+    assert repo.countMyGames(app.conn) == 20
+
+    # [はい] なら消して、画面の検索結果からも消える
+    confirm.answer = True
+    dialog.deleteSelected()
+    deleted = "試合 20 件と、その参加者 延べ 43 人を削除しました"
+    assert dialog.deletion_message_var.get() == deleted
+    assert dialog.deletion_target_var.get() == "対象: すべての試合 0 件(参加者 延べ 0 人)"
+    assert str(dialog.delete_button["state"]) == "disabled"
+    assert repo.countMyGames(app.conn) == 0
+    assert app.status_var.get() == deleted
+    assert app.result_var.get() == NO_DATA_MESSAGE
+    assert harness.summaryRows() == []
+    assert harness.detailRows() == []
+    # 削除はロックを取って行い、終わったら外している
+    acquireSyncLock(app.db_path).release()
+    # 設定のウィンドウは開いたまま(設定の保存とは別の操作)
+    assert not dialog.closed
+    dialog.close()
+
+
+def testDeleteRefusesWhileAnotherProcessSyncs(configured, tk_root):
+    harness = syncedHarness(tk_root, ConfirmRecorder(True))
+    dialog = harness.openSettings()
+    dialog.deletion_mode_var.set("all")
+    with acquireSyncLock(harness.app.db_path):
+        dialog.deleteSelected()
+    assert dialog.deletion_message_var.get() == SYNC_LOCKED_MESSAGE
+    assert str(dialog.deletion_message_label["style"]) == "Error.TLabel"
+    assert repo.countMyGames(harness.app.conn) == 20
+    dialog.close()
+
+
+def testEnterInDaysEntryDoesNotSaveSettings(configured, tk_root):
+    # 隠したウィンドウにはキーの入力を送れないので、Enter に結び付けた処理を確かめる
+    harness = syncedHarness(tk_root, ConfirmRecorder(False))
+    dialog = harness.openSettings()
+    script = dialog.deletion_days_entry.bind("<Return>")
+    assert "_onDaysReturn" in script
+    # tkinter は、処理が "break" を返したら、ウィンドウの Enter(保存)に渡さないようにする
+    assert "break" in script
+
+    dialog.deletion_days_var.set("5")
+    assert dialog._onDaysReturn(None) == "break"
+    assert not dialog.closed
+    assert dialog.deletion_target_var.get().startswith("対象: 2026-12-10 12:00 より前の試合 3 件")
+    dialog.close()

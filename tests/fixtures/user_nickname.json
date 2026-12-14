@@ -1,0 +1,8 @@
+{
+  "code": 200,
+  "message": "Success",
+  "user": {
+    "userId": "anon-user-id-1",
+    "nickname": "MyPlayer"
+  }
+}
