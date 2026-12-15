@@ -202,6 +202,7 @@ ER-encounter-search/
   pyproject.toml
   CLAUDE.md                 # Claude Code 向けのルール(8章)
   README.md                 # 使う人向けの説明(できること、制限、APIキーの置き場所、使い方)
+  LICENSE                   # MIT License(tests/fixtures/ のデータは対象外。13章)
   .gitignore                # data/private/, *.db, samples/, .env, .venv/, dist/, build/
   .claude/
     settings.json           # APIキーのファイル(my_x_api_key.txt)を Claude Code が読み書きできないようにする deny 設定
@@ -970,6 +971,12 @@ LIMIT 200;
   - 「同期」で削除した範囲から取り直した試合の数を、結果に出す(画面は「自分の試合: 新規 20 件(うち削除した範囲から 20 件)」、CLI は「削除した範囲の試合 20 件を取り直しました」)。
 - 見た目の確認(Claude Code、偽のデータ): 上段のボタンの並び、80日の警告、設定のウィンドウの削除の欄(初期値、不正な日数、5日より前、すべてを削除した後)、削除後の元の画面、「同期」で戻した後の画面を撮って確かめた。設定のウィンドウは、高 DPI(150%)で高さが 875px になった。
 - 実データでの確認(ユーザー、2026-12-15): 期待どおりに動いた。A6(データ削除機能)は完了。
+
+**GitHub での公開とライセンス(2026-12-15)**
+- リポジトリ: <https://github.com/Sortorow/ER-encounter-search>(公開。moba-trainer に合わせた。ブランチは `main`)。公開する前に、APIキーの値、DB、`samples/` が含まれていないことと、フィクスチャのニックネーム・`userId`・`gameId` が仮の値であることを確かめた。
+- ライセンス: MIT License(ユーザーの決定)。著作権者は huyuhumi(GitHub のプロフィール名、コミットの作者名と同じ)。`pyproject.toml` にも `license = "MIT"` を書いた(そのため setuptools 77 以上が要る)。
+  - 依存している requests(Apache 2.0)はリポジトリに含めていない。exe を作る PyInstaller は GPL だが、作った exe のライセンスは自由に決めてよいと例外が明記されている。どちらも MIT と食い違わない。
+  - `tests/fixtures/` のデータ(Open API の応答を匿名化したもの、言語データの一部)は、ゲームの運営元のデータを元にしているので、MIT の対象外と README に書いた。
 
 **Claude Code のアクセス範囲の変更(2026-12-13)**
 - Claude Code が読み書きできない範囲を、`data/private/` 全体から、APIキーのファイル `data/private/my_x_api_key.txt` だけに狭めた。`data/` 配下のそれ以外は読み書きしてよい(外部には出さない)。

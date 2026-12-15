@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=75"]
+# license に SPDX の文字列を書く形(PEP 639)は、setuptools 77 から
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +8,8 @@ name = "er-encounter-search"
 version = "0.1.0"
 description = "Eternal Return の自分の試合から、同じ試合にいたプレイヤーを検索する個人用ツール"
 requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "requests>=2.32",
 ]

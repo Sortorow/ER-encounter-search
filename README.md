@@ -126,3 +126,11 @@ python -m venv .venv
 - 設計と、これまでに決めたこと: [docs/PLAN.md](docs/PLAN.md)
 - Claude Code 向けのルール: [CLAUDE.md](CLAUDE.md)
 - `scripts/spike_api.py` と `scripts/spike_l10n.py` は、API の確認用です。実際の API を呼び、生の応答を `samples/`(コミットしない)に保存します。
+
+## ライセンス
+
+[MIT License](LICENSE) です。
+
+ただし、`tests/fixtures/` のデータは MIT License の対象外です。これは Eternal Return の Open API の応答を匿名化したものと、ゲームの言語データの一部(`l10n_sample.txt`)で、権利はゲームの運営元にあります。
+
+このツールで API を使うときは、各自のキーで、Open API の利用条件に従ってください。
