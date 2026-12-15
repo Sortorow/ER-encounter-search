@@ -134,3 +134,24 @@ python -m venv .venv
 ただし、`tests/fixtures/` のデータは MIT License の対象外です。これは Eternal Return の Open API の応答を匿名化したものと、ゲームの言語データの一部(`l10n_sample.txt`)で、権利はゲームの運営元にあります。
 
 このツールで API を使うときは、各自のキーで、Open API の利用条件に従ってください。
+
+次のライブラリを使っています。
+
+| ライブラリ | ライセンス | 用途 |
+| --- | --- | --- |
+| [requests](https://github.com/psf/requests) | Apache-2.0 | API の呼び出しと、言語データのダウンロード |
+| [urllib3](https://github.com/urllib3/urllib3) | MIT | requests が使う(通信) |
+| [certifi](https://github.com/certifi/python-certifi) | MPL-2.0 | requests が使う(https の証明書の確認) |
+| [charset-normalizer](https://github.com/jawah/charset_normalizer) | MIT | requests が使う(文字コードの判定) |
+| [idna](https://github.com/kjd/idna) | BSD-3-Clause | requests が使う(国際化ドメイン名) |
+| [PyInstaller](https://github.com/pyinstaller/pyinstaller) | GPL-2.0-or-later(例外あり) | exe 化。起動の部分(ブートローダー)が exe に入るが、ライセンスの例外により、作った exe は好きなライセンスで配れる |
+| [pytest](https://github.com/pytest-dev/pytest) | MIT | テスト(exe には含まれない) |
+| [ruff](https://github.com/astral-sh/ruff) | MIT | 静的解析と整形(exe には含まれない) |
+
+exe には、このほかに Python 本体(PSF License)と、Python に同梱されている部品(画面に使う Tcl/Tk、https の通信に使う OpenSSL など)が入っています。
+
+exe を配るときは、次のものを添えてください。
+
+- このリポジトリの LICENSE
+- 上の表のうち、exe に入るもの(requests から PyInstaller まで)の著作権表示とライセンス文。certifi は MPL-2.0 なので、ソースの入手先(上の表のリンク)も示してください
+- Python のライセンス(Python のインストール先にある `LICENSE.txt`。Tcl/Tk・OpenSSL など、同梱の部品の条件も書かれています)
