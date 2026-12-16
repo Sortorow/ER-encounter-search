@@ -24,6 +24,13 @@ def loadScript():
 build_exe = loadScript()
 
 
+def licenseTextPaths() -> list[str]:
+    return [
+        (build_exe.LICENSE_TEXTS_IN_APP / entry.file_name).as_posix()
+        for entry in build_exe.LICENSE_ENTRIES
+    ]
+
+
 def makeAppDir(root: Path, extra: list[str] = ()) -> Path:
     """ビルドの結果に見立てたフォルダを作る。extra は追加するファイルの相対パス。"""
     app_dir = root / build_exe.APP_NAME
@@ -33,6 +40,7 @@ def makeAppDir(root: Path, extra: list[str] = ()) -> Path:
         "_internal/base_library.zip",
         "_internal/_tcl_data/encoding/utf-8.enc",
         "_internal/certifi/cacert.pem",
+        *licenseTextPaths(),
         *extra,
     ]
     for relative in files:
@@ -60,6 +68,7 @@ def makeAppDir(root: Path, extra: list[str] = ()) -> Path:
         ("_internal/data/other.txt", None),
         ("_internal/private/other.txt", None),
         ("_internal/database.py", None),
+        ("_internal/er_encounter_search/license_texts/python.txt", None),
     ],
 )
 def testDescribeForbidden(relative, expected):
@@ -69,8 +78,22 @@ def testDescribeForbidden(relative, expected):
 def testCleanAppDirPasses(tmp_path, capsys):
     app_dir = makeAppDir(tmp_path)
     assert build_exe.findForbiddenFiles(app_dir) == []
+    assert build_exe.findMissingLicenseTexts(app_dir) == []
     assert build_exe.main(["--check-only", "--app-dir", str(app_dir)]) == 0
-    assert "検査に通りました" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "検査に通りました" in out
+    assert f"ライセンスの画面に出す文 {len(build_exe.LICENSE_ENTRIES)} 個" in out
+
+
+def testMissingLicenseTextFails(tmp_path, capsys):
+    app_dir = makeAppDir(tmp_path)
+    missing = build_exe.LICENSE_TEXTS_IN_APP / "python.txt"
+    (app_dir / missing).unlink()
+    assert build_exe.findMissingLicenseTexts(app_dir) == [missing]
+    assert build_exe.main(["--check-only", "--app-dir", str(app_dir)]) == 1
+    err = capsys.readouterr().err
+    assert "ライセンスの画面に出す文が入っていません" in err
+    assert "python.txt" in err
 
 
 def testAppDirWithKeyFileFails(tmp_path, capsys):
@@ -105,6 +128,7 @@ def testCheckLooksOnlyAtNamesAndNeverOpensFiles(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "open", refuseOpen)
     found = build_exe.findForbiddenFiles(app_dir)
     assert len(found) == 2
+    assert build_exe.findMissingLicenseTexts(app_dir) == []
 
 
 def testExeIsNamedAfterProjectFolder():
@@ -115,10 +139,15 @@ def testExeIsNamedAfterProjectFolder():
     assert f'APP_NAME = "{build_exe.APP_NAME}"' in text
 
 
-def testSpecIncludesNoDataFilesAndHasNoConsole():
-    # spec に datas を足したり、端末を出したりする変更を防ぐ
+def testSpecIncludesOnlyLicenseTextsAndHasNoConsole():
+    # spec にライセンス文のほかの datas を足したり、端末を出したりする変更を防ぐ
     text = SPEC_PATH.read_text(encoding="utf-8")
-    assert "datas=[]," in text
+    assert 'LICENSE_TEXTS = ROOT / "src" / "er_encounter_search" / "license_texts"' in text
+    assert 'datas=[(str(LICENSE_TEXTS), "er_encounter_search/license_texts")],' in text
+    # 置き先は、検査で確かめる場所と同じにする
+    assert (
+        build_exe.LICENSE_TEXTS_IN_APP.as_posix() == "_internal/er_encounter_search/license_texts"
+    )
     assert "console=False," in text
     assert "upx=False," in text
     assert "private" not in text

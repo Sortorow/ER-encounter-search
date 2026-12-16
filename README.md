@@ -69,7 +69,7 @@ python -m venv .venv
 | --- | --- |
 | 最新の情報を取得 | 前回から増えた試合だけを取得します。ふだんはこちらを使います。削除した試合は取り直しません |
 | 同期 | 直近90日分の試合の一覧をすべて読み直し、まだ持っていない試合を取得します。削除した試合も取り直します |
-| 設定 | 自分のニックネーム、1秒あたりのリクエスト数(0.1〜1)、対象のモード、bot を除くか、APIキーの状態、データの削除 |
+| 設定 | 自分のニックネーム、1秒あたりのリクエスト数(0.1〜1)、対象のモード、bot を除くか、APIキーの状態、データの削除。左下の [ライセンス...] で、このツールと使っているソフトウェアのライセンスを表示します |
 
 - **データの削除**: [設定] の「データの削除」で、「N 日より前の試合」か「すべての試合」を、その参加者ごと削除します。元に戻せません。
   [同期] を押すと直近90日分の試合は取り直せますが、それより前の試合は戻りません。
@@ -105,7 +105,7 @@ python -m venv .venv
 
 `dist\ER-encounter-search\` ができます。フォルダごと好きな場所にコピーし、中の `ER-encounter-search.exe` を起動します(画面だけで、CLI は含みません)。
 
-- ビルドの後で、キーのファイル、`data\private`、DB、設定ファイル、`samples` が含まれていないかを検査します。
+- ビルドの後で、キーのファイル、`data\private`、DB、設定ファイル、`samples` が含まれていないかを検査します。ライセンスの画面に出す文が入っているかも確かめます。
 - キーは、exe のフォルダに `data\private\my_x_api_key.txt` を置くか、環境変数 `ER_API_KEY` で渡します。
 - 署名していない exe なので、インターネット経由で受け取ったものを起動すると、Windows の警告(SmartScreen)が出ることがあります。ウイルス対策ソフトが誤って検知することもあります。
 
@@ -122,6 +122,7 @@ python -m venv .venv
 ## 開発
 
 - テスト: `.venv\Scripts\python -m pytest`(実際の API は呼びません。偽のサーバーと、匿名化したデータ `tests/fixtures/` を使います)
+- ライセンスの画面に出す文(`src/er_encounter_search/license_texts/`)は、`.venv\Scripts\python scripts\collect_licenses.py` で集め直します。ライブラリや Python を更新して文が変わると、テストが失敗して知らせます。
 - 静的解析と整形: `.venv\Scripts\ruff check .`、`.venv\Scripts\ruff format .`
 - 設計と、これまでに決めたこと: [docs/PLAN.md](docs/PLAN.md)
 - Claude Code 向けのルール: [CLAUDE.md](CLAUDE.md)
@@ -150,8 +151,10 @@ python -m venv .venv
 
 exe には、このほかに Python 本体(PSF License)と、Python に同梱されている部品(画面に使う Tcl/Tk、https の通信に使う OpenSSL など)が入っています。
 
-exe を配るときは、次のものを添えてください。
+これらのライセンスは、画面の [設定] → [ライセンス...] で表示できます。中身は次のとおりで、exe のフォルダにも入っています(`_internal\er_encounter_search\license_texts\`)。
 
-- このリポジトリの LICENSE
-- 上の表のうち、exe に入るもの(requests から PyInstaller まで)の著作権表示とライセンス文。certifi は MPL-2.0 なので、ソースの入手先(上の表のリンク)も示してください
-- Python のライセンス(Python のインストール先にある `LICENSE.txt`。Tcl/Tk・OpenSSL など、同梱の部品の条件も書かれています)
+- このツールの LICENSE
+- 上の表のうち、exe に入るもの(requests から PyInstaller まで)のライセンス文。requests は NOTICE も含めます。certifi は MPL-2.0 なので、ソースの入手先も示します
+- Python のライセンス(Python のインストール先にある `LICENSE.txt`。Tcl/Tk・OpenSSL など、同梱の部品の条件も書かれています)と、Python に組み込まれているソフトウェアの一覧のページへのリンク
+
+exe を配るときは、フォルダごと渡せば、これらも一緒に渡ります。

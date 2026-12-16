@@ -24,6 +24,10 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# ライセンスの画面に出す文(licenses.py)
+er_encounter_search = ["license_texts/*.txt"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

@@ -215,16 +215,19 @@ ER-encounter-search/
     anonymize_fixture.py    # フェーズ0: samples/ の他人のニックネームを仮名にして tests/fixtures/ を作る
     spike_l10n.py           # A6: キャラクター名の言語データの確認。samples/ に保存
     exe_smoke_test.py       # フェーズ0: exe 化の確認用の最小の tkinter アプリ
-    build_exe.py            # A5-1: exe のビルドと、含めてはいけないファイルの検査(名前だけを見る)
+    build_exe.py            # A5-1: exe のビルドと、含めてはいけないファイルの検査(名前だけを見る)。ライセンス文が入っているかも確かめる
+    collect_licenses.py     # ライセンスの画面に出す文を集め直す(LICENSE、.venv の各パッケージ、Python の LICENSE.txt から)
   packaging/
     gui_entry.py            # A5-1: exe の入口(画面を開くだけ)
-    er_encounter_search.spec  # A5-1: PyInstaller の設定(onedir、端末なし、datas は空、UPX なし)。exe は ER-encounter-search.exe
+    er_encounter_search.spec  # A5-1: PyInstaller の設定(onedir、端末なし、datas はライセンス文だけ、UPX なし)。exe は ER-encounter-search.exe
   src/er_encounter_search/
     __main__.py             # CLI(config / sync-my-games / update / sync / search / delete-data / gui / online-search)
     config.py               # 設定ファイル(%APPDATA%/er_encounter_search/config.json)と APIキーの読み込み
     time_util.py            # 現在時刻をオフセット付きの ISO 8601 で返す
     text_table.py           # CLI の表の整形(全角の文字を2文字分の幅として数える)
     display.py              # 表示用の整形と凡例(CLI と GUI で共通)
+    licenses.py             # ライセンスの画面の項目と、ライセンス文の読み込み
+    license_texts/          # ライセンス文(テキストファイル。scripts/collect_licenses.py で作る。exe にも入れる)
     api/
       client.py             # HTTP、成功判定、429/403 の処理、ページ送り、transport
       errors.py             # 例外(ApiError とその派生クラス)。models.py と client.py の循環参照を避けるため分けた
@@ -247,6 +250,8 @@ ER-encounter-search/
       app.py                # tkinter の画面(A4-1)
       sync_worker.py        # 同期のスレッド(Tk に依存しない)
       settings_dialog.py    # 設定のウィンドウと入力のチェック(A4-2)。データの削除の欄もここ
+      license_dialog.py     # ライセンスのウィンドウ(設定のウィンドウの [ライセンス...] から開く)
+      window_grab.py        # 開いている間は元の画面を操作できないようにする(設定とライセンスのウィンドウで共通)
   tests/
     fixtures/               # 匿名化したJSONだけを置く(scripts/anonymize_fixture.py で作る。内容は fixtures/README.md)
     fakes.py                # 偽の時計、偽の transport、偽の API サーバー
@@ -977,6 +982,18 @@ LIMIT 200;
 - ライセンス: MIT License(ユーザーの決定)。著作権者は huyuhumi(GitHub のプロフィール名、コミットの作者名と同じ)。`pyproject.toml` にも `license = "MIT"` を書いた(そのため setuptools 77 以上が要る)。
   - 依存している requests(Apache 2.0)はリポジトリに含めていない。exe を作る PyInstaller は GPL だが、作った exe のライセンスは自由に決めてよいと例外が明記されている。どちらも MIT と食い違わない。
   - `tests/fixtures/` のデータ(Open API の応答を匿名化したもの、言語データの一部)は、ゲームの運営元のデータを元にしているので、MIT の対象外と README に書いた。
+  - README に、使っているライブラリとライセンスの表と、exe に入るもの(Python 本体と同梱の部品)を書いた。
+
+**ライセンスの画面(2026-12-15)**
+- ユーザーの依頼: 配る予定はないが、作法として、設定の中に「ライセンスを表示」に当たる機能を入れる。
+- 設定のウィンドウの左下の [ライセンス...] で、ライセンスのウィンドウを開く(`gui/license_dialog.py`)。左の一覧で選んだもののライセンス文を、右に出す。文は書き換えられないが、選んでコピーはできる。開いている間は設定のウィンドウを操作できず、閉じると設定のウィンドウに戻る。
+- 項目: このツール(MIT)、requests(NOTICE も含める)、urllib3、certifi、charset-normalizer、idna、Python、PyInstaller。各項目の頭に、ライセンス名、入手先、用途を出す。
+  - Python の項目は、Python のインストール先の `LICENSE.txt`(Tcl/Tk、OpenSSL、libffi、bzip2、Zstandard、Microsoft の再頒布可能なコードの条件を含む)。python.org の Windows 版もこれを付けて配っている。ただし、Python に組み込まれている部品のすべて(decimal の libmpdec など)は書かれていないので、一覧のページ(`https://docs.python.org/<版>/license.html`)へのリンクを足した。
+  - certifi(MPL-2.0)は、ソースの入手先を示す。
+- ライセンス文は `src/er_encounter_search/license_texts/` のテキストファイルで持ち、コミットする(合計約1,600行)。実行時にパッケージの情報(dist-info)から読む形にしなかったのは、exe にはその情報が入らず、ソースと exe で読み方が分かれるため。読み込みは `importlib.resources` で、exe でも同じ。
+  - 集め直しは `scripts/collect_licenses.py`(元: リポジトリの LICENSE、.venv の各パッケージの dist-info の `licenses/`、Python の `LICENSE.txt`)。入れてある文が元と同じかをテストで確かめるので、ライブラリや Python を更新して文が変わると、テストが失敗して知らせる。
+  - exe には spec の datas で入れる(`_internal/er_encounter_search/license_texts/`)。`scripts/build_exe.py` の検査で、入っているかを名前で確かめる。
+- 確認(Claude Code): テスト 447 件。見た目は、偽の設定で設定のウィンドウとライセンスのウィンドウ(このツール、requests、Python、PyInstaller)を撮って確かめた。grab が開いたときにライセンスのウィンドウへ移り、閉じたときに設定のウィンドウへ戻ることも確かめた。exe は、ビルドの検査に通った(37ファイル、29.1MB)。同じ datas の設定で作った確認用の小さな exe で、8つの文をすべて読めることを確かめた。
 
 **Claude Code のアクセス範囲の変更(2026-12-13)**
 - Claude Code が読み書きできない範囲を、`data/private/` 全体から、APIキーのファイル `data/private/my_x_api_key.txt` だけに狭めた。`data/` 配下のそれ以外は読み書きしてよい(外部には出さない)。

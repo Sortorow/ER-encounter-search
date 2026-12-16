@@ -10,6 +10,7 @@
   いないため(2026-12-14 ユーザー決定)。設定ファイルにほかのモードがあれば、そのまま残す。
 - データの削除(A6): 「N 日より前の試合」か「すべての試合」を、確認してから消す。設定の保存とは
   別で、[削除...] を押して確認したときに、すぐ消す(core/data_deletion.py)。
+- [ライセンス...] で、このツールと使っているソフトウェアのライセンスを出す(gui/license_dialog.py)。
 """
 
 import math
@@ -33,14 +34,13 @@ from er_encounter_search.core.data_deletion import (
     parseOlderThanDays,
 )
 from er_encounter_search.display import API_HISTORY_DAYS, MODE_NAMES
+from er_encounter_search.gui.license_dialog import LicenseDialog
+from er_encounter_search.gui.window_grab import GrabWhenVisible
 from er_encounter_search.store.sync_lock import SyncLockedError
 
 RATE_MIN = 0.1
 RATE_MAX = 1.0
 SELECTABLE_MODES = (2, 3)
-# 表示されるまで grab(ほかの画面を操作できなくする)を試し直す間隔と回数
-GRAB_RETRY_MS = 50
-GRAB_MAX_TRIES = 40
 # 説明の文を折り返す幅(全角の文字数)
 NOTE_WIDTH_CHARS = 38
 # 削除の範囲の選択肢
@@ -140,7 +140,7 @@ class SettingsDialog:
         self._delete_data = delete_data
         self._confirm = confirm if confirm is not None else self._askYesNo
         self.closed = False
-        self._grab_after_id: str | None = None
+        self.license_dialog: LicenseDialog | None = None
 
         window = tk.Toplevel(parent)
         self.window = window
@@ -170,7 +170,8 @@ class SettingsDialog:
             for var in (self.deletion_mode_var, self.deletion_days_var):
                 var.trace_add("write", self._onDeletionRangeChanged)
         self.nickname_entry.focus_set()
-        self._grabWhenVisible(0)
+        self._grab = GrabWhenVisible(window)
+        self._grab.start()
 
     def _buildWidgets(
         self, config: AppConfig, config_path: Path, db_path: Path | None, api_key_status: str
@@ -257,10 +258,15 @@ class SettingsDialog:
         )
         row += 1
 
+        # 左下に [ライセンス...]、右下に [保存] [キャンセル]
         buttons = ttk.Frame(frame)
-        buttons.grid(row=row, column=0, columnspan=2, sticky="e", pady=(8, 0))
-        ttk.Button(buttons, text="保存", command=self.save).grid(row=0, column=0, padx=(0, 8))
-        ttk.Button(buttons, text="キャンセル", command=self.close).grid(row=0, column=1)
+        buttons.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        buttons.columnconfigure(1, weight=1)
+        ttk.Button(buttons, text="ライセンス...", command=self.openLicenses).grid(
+            row=0, column=0, sticky="w"
+        )
+        ttk.Button(buttons, text="保存", command=self.save).grid(row=0, column=2, padx=(0, 8))
+        ttk.Button(buttons, text="キャンセル", command=self.close).grid(row=0, column=3)
 
     def _buildDeletionWidgets(self, frame: ttk.Frame, row: int, wrap: int, note_style: str) -> int:
         """データの削除の欄を置く。次に使う行の番号を返す。"""
@@ -398,18 +404,18 @@ class SettingsDialog:
             title, message, parent=self.window, icon=messagebox.WARNING, default=messagebox.NO
         )
 
-    def _grabWhenVisible(self, tries: int) -> None:
-        """ウィンドウが表示されたら、元の画面を操作できないようにする(表示前は失敗するので試し直す)。"""
-        self._grab_after_id = None
-        if self.closed:
+    def openLicenses(self) -> None:
+        """[ライセンス...]: ライセンスの画面を開く。もう開いていれば、前に出す。"""
+        if self.license_dialog is not None:
+            self.license_dialog.focus()
             return
-        try:
-            self.window.grab_set()
-        except tk.TclError:
-            if tries < GRAB_MAX_TRIES:
-                self._grab_after_id = self.window.after(
-                    GRAB_RETRY_MS, lambda: self._grabWhenVisible(tries + 1)
-                )
+        self.license_dialog = LicenseDialog(self.window, on_closed=self._onLicensesClosed)
+
+    def _onLicensesClosed(self) -> None:
+        self.license_dialog = None
+        # ライセンスの画面が持っていた grab を、設定画面に戻す
+        if not self.closed:
+            self._grab.start()
 
     def form(self) -> SettingsForm:
         return SettingsForm(
@@ -437,8 +443,9 @@ class SettingsDialog:
         if self.closed:
             return
         self.closed = True
-        if self._grab_after_id is not None:
-            self.window.after_cancel(self._grab_after_id)
+        if self.license_dialog is not None:
+            self.license_dialog.close()
+        self._grab.cancel()
         self.window.grab_release()
         self.window.destroy()
         if self._on_closed is not None:

@@ -7,6 +7,7 @@
       ビルドせずに検査だけする(既定は dist/ER-encounter-search/。コピーした先も検査できる)
 
 検査はファイルとフォルダの名前だけで行い、中身は読まない(APIキーのファイルを読まないため)。
+あわせて、ライセンスの画面に出す文が入っているかも、名前で確かめる。
 API は呼ばない。
 """
 
@@ -14,6 +15,8 @@ import argparse
 import subprocess
 import sys
 from pathlib import Path
+
+from er_encounter_search.licenses import LICENSE_ENTRIES, LICENSE_TEXTS_DIR, PACKAGE_NAME
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SPEC_PATH = REPO_ROOT / "packaging" / "er_encounter_search.spec"
@@ -25,6 +28,8 @@ EXE_NAME = APP_NAME + (".exe" if sys.platform == "win32" else "")
 
 # DB とその付属のファイル(同期のロックを含む)
 DB_FILE_SUFFIXES = (".db", ".db-wal", ".db-shm", ".sync.lock")
+# exe のフォルダの中の、ライセンスの画面に出す文の置き場所(_internal は PyInstaller の既定)
+LICENSE_TEXTS_IN_APP = Path("_internal") / PACKAGE_NAME / LICENSE_TEXTS_DIR
 
 
 def describeForbidden(relative: Path) -> str | None:
@@ -66,6 +71,12 @@ def findForbiddenFiles(app_dir: Path) -> list[tuple[Path, str]]:
     return found
 
 
+def findMissingLicenseTexts(app_dir: Path) -> list[Path]:
+    """入っていないライセンス文の、app_dir からの相対パスの一覧を返す。名前だけを見る。"""
+    paths = [LICENSE_TEXTS_IN_APP / entry.file_name for entry in LICENSE_ENTRIES]
+    return [path for path in paths if not (app_dir / path).is_file()]
+
+
 def build() -> None:
     """PyInstaller で exe をビルドする。失敗したら subprocess.CalledProcessError。"""
     command = [
@@ -96,11 +107,18 @@ def checkAppDir(app_dir: Path) -> int:
         for relative, reason in found:
             print(f"  {relative}({reason})", file=sys.stderr)
         return 1
+    missing = findMissingLicenseTexts(app_dir)
+    if missing:
+        print("ライセンスの画面に出す文が入っていません:", file=sys.stderr)
+        for relative in missing:
+            print(f"  {relative}", file=sys.stderr)
+        return 1
     files = [path for path in app_dir.rglob("*") if path.is_file()]
     total_mb = sum(path.stat().st_size for path in files) / 1024 / 1024
     print(f"検査に通りました: {app_dir}")
     print(f"  ファイル {len(files)} 個、合計 {total_mb:.1f}MB")
     print("  data/private、APIキーのファイル、DB、設定ファイル、samples は含まれていません")
+    print(f"  ライセンスの画面に出す文 {len(LICENSE_ENTRIES)} 個が入っています")
     return 0
 
 

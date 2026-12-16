@@ -631,6 +631,63 @@ def testSyncDoesNotStartWhileSettingsAreOpen(configured, tk_root):
     dialog.close()
 
 
+# ---- ライセンスの画面(設定画面の [ライセンス...]) ----
+
+
+def openLicenses(dialog):
+    """ライセンスの画面を開く。テスト中に画面に出ないように、すぐ隠す。"""
+    dialog.openLicenses()
+    licenses = dialog.license_dialog
+    assert licenses is not None
+    licenses.window.withdraw()
+    return licenses
+
+
+def testSettingsOpenLicensesOnlyOnce(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    dialog = harness.openSettings()
+    assert "ライセンス..." in widgetTexts(dialog.window)
+
+    licenses = openLicenses(dialog)
+    assert licenses.shownText().startswith("ER-encounter-search\nライセンス: MIT License\n")
+    # もう開いていれば、2つ目は開かない
+    dialog.openLicenses()
+    assert dialog.license_dialog is licenses
+    assert [w for w in dialog.window.winfo_children() if isinstance(w, tk.Toplevel)] == [
+        licenses.window
+    ]
+
+
+def testClosingLicensesReturnsGrabToSettings(configured, tk_root, monkeypatch):
+    harness = Harness(tk_root, makeFixtureServer())
+    dialog = harness.openSettings()
+    licenses = openLicenses(dialog)
+    grabbed: list[bool] = []
+    monkeypatch.setattr(dialog._grab, "start", lambda: grabbed.append(True))
+
+    licenses.close()
+    assert dialog.license_dialog is None
+    assert grabbed == [True]
+    assert not dialog.closed
+    # 閉じた後は、また開ける
+    assert openLicenses(dialog) is not licenses
+    dialog.close()
+
+
+def testClosingSettingsAlsoClosesLicenses(configured, tk_root, monkeypatch):
+    harness = Harness(tk_root, makeFixtureServer())
+    dialog = harness.openSettings()
+    licenses = openLicenses(dialog)
+    grabbed: list[bool] = []
+    monkeypatch.setattr(dialog._grab, "start", lambda: grabbed.append(True))
+
+    dialog.close()
+    assert licenses.closed
+    assert harness.app.settings_dialog is None
+    # 閉じる設定画面には、grab を戻さない
+    assert grabbed == []
+
+
 # ---- 最終同期から80日を超えたときの警告(A4-2) ----
 
 
