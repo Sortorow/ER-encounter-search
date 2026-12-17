@@ -16,13 +16,12 @@ import pytest
 from er_encounter_search import config as config_module
 from er_encounter_search.api.client import TransportResponse
 from er_encounter_search.config import AppConfig, getConfigPath, loadConfig, saveConfig
-from er_encounter_search.gui.app import (
+from er_encounter_search.gui.app import NICKNAME_MISSING_MESSAGE, EncounterApp
+from er_encounter_search.gui.search_tab import (
     EMPTY_QUERY_MESSAGE,
     NAMES_MISSING_MESSAGE,
-    NICKNAME_MISSING_MESSAGE,
     NO_DATA_MESSAGE,
     NO_SELECTION_MESSAGE,
-    EncounterApp,
 )
 from er_encounter_search.store import db, repo
 from er_encounter_search.store.sync_lock import (
@@ -140,16 +139,16 @@ class Harness:
         self.pumpUntil(lambda: not self.app.syncing)
 
     def search(self, query: str) -> None:
-        self.app.query_var.set(query)
+        self.app.search_tab.query_var.set(query)
         # 入力の200ms 後に走る検索を、待たずに実行する
-        self.app.runSearch()
+        self.app.search_tab.runSearch()
 
     def summaryRows(self) -> list[tuple[str, ...]]:
-        tree = self.app.summary_tree
+        tree = self.app.search_tab.summary_tree
         return [tuple(str(v) for v in tree.item(iid, "values")) for iid in tree.get_children()]
 
     def detailRows(self) -> list[tuple[str, ...]]:
-        tree = self.app.detail_tree
+        tree = self.app.search_tab.detail_tree
         return [tuple(str(v) for v in tree.item(iid, "values")) for iid in tree.get_children()]
 
     def texts(self) -> list[str]:
@@ -158,10 +157,10 @@ class Harness:
             var.get()
             for var in (
                 app.status_var,
-                app.result_var,
+                app.search_tab.result_var,
                 app.last_sync_var,
-                app.detail_title_var,
-                app.names_hint_var,
+                app.search_tab.detail_title_var,
+                app.search_tab.names_hint_var,
             )
         ]
 
@@ -205,13 +204,26 @@ class Gate:
 def testStartupWithoutDataShowsGuidance(isolated, tk_root):
     harness = Harness(tk_root, makeFixtureServer())
     app = harness.app
-    assert app.result_var.get() == NO_DATA_MESSAGE
+    assert app.search_tab.result_var.get() == NO_DATA_MESSAGE
     assert app.last_sync_var.get() == "最終同期: まだ同期していません"
-    assert app.names_hint_var.get() == NAMES_MISSING_MESSAGE
-    assert app.detail_title_var.get() == NO_SELECTION_MESSAGE
+    assert app.search_tab.names_hint_var.get() == NAMES_MISSING_MESSAGE
+    assert app.search_tab.detail_title_var.get() == NO_SELECTION_MESSAGE
     assert str(app.update_button["state"]) == "normal"
     assert str(app.sync_button["state"]) == "normal"
     assert str(app.cancel_button["state"]) == "disabled"
+
+
+def testSearchIsInItsOwnTab(isolated, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    app = harness.app
+    # 真ん中はタブ。今はプレイヤー検索だけ(docs/PLAN_STATS.md 2章)
+    tabs = app.notebook.tabs()
+    assert [app.notebook.tab(tab, "text") for tab in tabs] == ["プレイヤー検索"]
+    assert str(app.search_tab.frame) == tabs[0]
+    # 検索欄はタブの中にあり、上段(取得のボタンの並び)にはない
+    assert str(app.search_tab.query_entry).startswith(str(app.search_tab.frame))
+    top = app.settings_button.master
+    assert not any(isinstance(child, ttk.Entry) for child in top.winfo_children())
 
 
 def testSyncThenSearchShowsGamesWithCharacterNames(configured, tk_root):
@@ -224,19 +236,19 @@ def testSyncThenSearchShowsGamesWithCharacterNames(configured, tk_root):
     assert "自分の試合: 新規 20 件" in status
     assert "試合詳細: 確定 2 件、保留 0 件、失敗 17 件" in status
     assert app.last_sync_var.get().endswith("(2時間前)")
-    assert app.names_hint_var.get() == ""
+    assert app.search_tab.names_hint_var.get() == ""
     assert str(app.sync_button["state"]) == "normal"
     assert str(app.cancel_button["state"]) == "disabled"
     assert harness.received_keys == [SECRET]
 
     # 入力欄が空なら、入力を促す
-    assert app.result_var.get() == EMPTY_QUERY_MESSAGE
+    assert app.search_tab.result_var.get() == EMPTY_QUERY_MESSAGE
 
     # 1人だけ見つかったときは、その人を選んで試合の一覧を出す
     harness.search("player09")
-    assert app.result_var.get() == "1 人(bot を除く。完全一致の名前が先頭)"
+    assert app.search_tab.result_var.get() == "1 人(bot を除く。完全一致の名前が先頭)"
     assert harness.summaryRows() == [("Player09", "1", "0", "2026-12-07 20:17")]
-    assert app.detail_title_var.get() == "Player09 と同じだった試合(1 件、新しい順)"
+    assert app.search_tab.detail_title_var.get() == "Player09 と同じだった試合(1 件、新しい順)"
     assert harness.detailRows() == [
         ("2026-12-07 20:17", "Rank", "味方", "ビヒョン", "#5", "#5", "ソロ")
     ]
@@ -253,27 +265,27 @@ def testSelectingAnotherPlayerShowsTheirGames(configured, tk_root):
     assert len(harness.summaryRows()) == 9
     # 複数見つかったときは、選ぶまで試合の一覧を出さない
     assert harness.detailRows() == []
-    assert app.detail_title_var.get() == NO_SELECTION_MESSAGE
+    assert app.search_tab.detail_title_var.get() == NO_SELECTION_MESSAGE
 
-    app.summary_tree.selection_set("0")
+    app.search_tab.summary_tree.selection_set("0")
     harness.pumpUntil(lambda: harness.detailRows() != [])
     nickname = harness.summaryRows()[0][0]
-    assert app.detail_title_var.get().startswith(f"{nickname} と同じだった試合")
+    assert app.search_tab.detail_title_var.get().startswith(f"{nickname} と同じだった試合")
 
     # 選んだ人が検索結果に残っていれば、選んだままにする
     harness.search(nickname)
     assert harness.detailRows() != []
-    assert app.detail_title_var.get().startswith(f"{nickname} と同じだった試合")
+    assert app.search_tab.detail_title_var.get().startswith(f"{nickname} と同じだった試合")
 
 
 def testSearchWaitsUntilTypingPauses(configured, tk_root):
     harness = Harness(tk_root, makeFixtureServer(only_detailed=True))
     app = harness.app
     calls = []
-    app.runSearch = lambda: calls.append(app.query_var.get())
+    app.search_tab.runSearch = lambda: calls.append(app.search_tab.query_var.get())
 
     for text in ("p", "pl", "pla"):
-        app.query_var.set(text)
+        app.search_tab.query_var.set(text)
     started = time.monotonic()
     harness.pumpUntil(lambda: time.monotonic() - started > 0.5)
     # 続けて打った3文字に対して、検索は最後の1回だけ
@@ -322,12 +334,12 @@ def testNamesHintClearsAsSoonAsNamesAreSaved(configured, tk_root):
     gate = Gate("/v1/user/games/uid/")
     harness = Harness(tk_root, server, HookedTransport(server, gate))
     app = harness.app
-    assert app.names_hint_var.get() == NAMES_MISSING_MESSAGE
+    assert app.search_tab.names_hint_var.get() == NAMES_MISSING_MESSAGE
 
     app.startSync()
     harness.pumpUntil(gate.reached.is_set)
     # 手順1で名前を保存した後なので、同期の途中でも案内は消える
-    harness.pumpUntil(lambda: app.names_hint_var.get() == "")
+    harness.pumpUntil(lambda: app.search_tab.names_hint_var.get() == "")
     assert app.syncing
 
     gate.released.set()
@@ -520,7 +532,7 @@ def testCharacterNamesFailureIsShownAfterSync(configured, tk_root):
     status = harness.app.status_var.get()
     assert status.startswith("同期が終わりました")
     assert "キャラクター名を取得できませんでした" in status
-    assert harness.app.names_hint_var.get() == NAMES_MISSING_MESSAGE
+    assert harness.app.search_tab.names_hint_var.get() == NAMES_MISSING_MESSAGE
 
     # 名前がないキャラクターは、番号で表示する
     harness.search("player09")
@@ -562,7 +574,7 @@ def testSavingSettingsWritesConfigAndRerunsSearch(configured, tk_root):
     app = harness.app
     harness.syncToEnd()
     harness.search("Player01")
-    assert app.result_var.get() == "見つかりませんでした(bot を除く)"
+    assert app.search_tab.result_var.get() == "見つかりませんでした(bot を除く)"
 
     dialog = harness.openSettings()
     dialog.exclude_bots_var.set(False)
@@ -576,7 +588,7 @@ def testSavingSettingsWritesConfigAndRerunsSearch(configured, tk_root):
     assert (saved.exclude_bots, saved.rate_per_sec) == (False, 0.5)
     assert saved.my_nickname == FIXTURE_MY_NICKNAME
     # bot を含めるようにしたので、検索をやり直して見つかる
-    assert app.result_var.get().startswith("1 人(bot を含む")
+    assert app.search_tab.result_var.get().startswith("1 人(bot を含む")
     assert harness.detailRows()[0][6] == "-"  # bot の参加形態
 
 
@@ -801,7 +813,7 @@ def testDeleteFromSettingsAsksFirstThenDeletes(configured, tk_root):
     assert str(dialog.delete_button["state"]) == "disabled"
     assert repo.countMyGames(app.conn) == 0
     assert app.status_var.get() == deleted
-    assert app.result_var.get() == NO_DATA_MESSAGE
+    assert app.search_tab.result_var.get() == NO_DATA_MESSAGE
     assert harness.summaryRows() == []
     assert harness.detailRows() == []
     # 削除はロックを取って行い、終わったら外している

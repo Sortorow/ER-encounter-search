@@ -62,7 +62,7 @@ python -m venv .venv
 
 1. [設定] を押し、自分のニックネーム(ゲーム内の今の名前を、大文字と小文字も含めて正確に)を入れて保存します。
 2. [同期] を押します。初回は時間がかかります。途中で [キャンセル] しても、次に押したときに続きから取得します。取得している間も検索できます。
-3. 入力欄にニックネームの一部を入れると検索します。左の一覧で人を選ぶと、右にその人と同じだった試合が出ます。
+3. 「プレイヤー検索」のタブの入力欄に、ニックネームの一部を入れると検索します。左の一覧で人を選ぶと、右にその人と同じだった試合が出ます。
 4. 2回目からは、ふだんは [最新の情報を取得] を押します。
 
 | ボタン | 内容 |
@@ -125,8 +125,9 @@ python -m venv .venv
 - ライセンスの画面に出す文(`src/er_encounter_search/license_texts/`)は、`.venv\Scripts\python scripts\collect_licenses.py` で集め直します。ライブラリや Python を更新して文が変わると、テストが失敗して知らせます。
 - 静的解析と整形: `.venv\Scripts\ruff check .`、`.venv\Scripts\ruff format .`
 - 設計と、これまでに決めたこと: [docs/PLAN.md](docs/PLAN.md)
+- 試合の履歴と成績の機能(作っているところ)の設計: [docs/PLAN_STATS.md](docs/PLAN_STATS.md)
 - Claude Code 向けのルール: [CLAUDE.md](CLAUDE.md)
-- `scripts/spike_api.py` と `scripts/spike_l10n.py` は、API の確認用です。実際の API を呼び、生の応答を `samples/`(コミットしない)に保存します。
+- `scripts/spike_api.py`、`scripts/spike_l10n.py`、`scripts/spike_stats.py` は、API の確認用です。実際の API を呼び、生の応答を `samples/`(コミットしない)に保存します。
 
 ## ライセンス
 

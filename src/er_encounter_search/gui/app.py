@@ -1,6 +1,9 @@
-"""方式A の画面(tkinter)。docs/PLAN.md 3章・4.4節。
+"""方式A の画面(tkinter)。docs/PLAN.md 3章・4.4節、docs/PLAN_STATS.md 2章。
 
-- 検索: 入力欄に文字を打つたびに、200ms 待ってから検索する(API は呼ばない)。
+- 画面の真ん中はタブに分ける。上段(設定、取得のボタン、最終同期)と下段(進捗と状態)は、
+  すべてのタブで共通。
+  - プレイヤー検索(search_tab.py): 入力欄に文字を打つたびに、200ms 待ってから検索する
+    (API は呼ばない)。
 - 取得のボタンは2つ(PLAN.md 13章「データ削除機能で決めたこと」)。
   - [最新の情報を取得]: 自分の試合一覧の新しい分だけを読む(差分)。削除した範囲は取り直さない。
   - [同期]: 自分の試合一覧を直近90日分すべて読み直す(全体)。削除した範囲も取り直す。
@@ -54,8 +57,6 @@ from er_encounter_search.core.data_deletion import (
 )
 from er_encounter_search.core.encounter_sync import EncounterProgress
 from er_encounter_search.core.my_games_sync import MyGamesProgress
-from er_encounter_search.core.normalize import normalizeNickname
-from er_encounter_search.core.search_local import PlayerSummary, listEncounters, searchPlayers
 from er_encounter_search.core.sync_all import (
     STEP_CHARACTER_NAMES,
     STEP_COUNT,
@@ -68,17 +69,13 @@ from er_encounter_search.core.sync_all import (
     describeUnexpectedError,
 )
 from er_encounter_search.display import (
-    ENCOUNTER_LEGEND_LINES,
     describeStaleSync,
-    formatCharacter,
     formatDtm,
     formatDuration,
     formatElapsed,
-    formatMode,
-    formatParty,
-    formatRank,
-    formatRelation,
 )
+from er_encounter_search.gui.search_tab import TAB_TITLE as SEARCH_TAB_TITLE
+from er_encounter_search.gui.search_tab import SearchTab
 from er_encounter_search.gui.settings_dialog import SettingsDialog
 from er_encounter_search.gui.sync_worker import (
     SyncFailed,
@@ -93,16 +90,9 @@ from er_encounter_search.store.sync_lock import SyncLockedError, acquireSyncLock
 from er_encounter_search.time_util import nowDatetime
 
 WINDOW_TITLE = "ER Encounter"
-SEARCH_DEBOUNCE_MS = 200
 POLL_INTERVAL_MS = 100
 CLOCK_REFRESH_MS = 60_000
 PROGRESS_ANIMATION_MS = 15
-# 検索結果に出す人数の上限(PLAN.md 4.3節)
-SEARCH_LIMIT = 200
-# 列の幅に足す余白(ピクセル)
-COLUMN_PADDING = 20
-# 表の高さ(行数)。高 DPI の小さめの画面にも収まるように
-TREE_HEIGHT_ROWS = 14
 # 状態の表示に確保する行数
 STATUS_LINES = 2
 
@@ -121,31 +111,6 @@ SYNC_ACTIONS = {
     False: ("最新の情報の取得", "最新の情報を取得"),
 }
 
-# 表の列: (列の名前, 見出し, 幅を決めるための見本の文字列, 寄せ)
-SUMMARY_COLUMNS = (
-    ("nickname", "ニックネーム", "ＷＷＷＷＷＷＷＷＷＷＷＷ", "w"),
-    ("ally", "味方", "9999", "e"),
-    ("enemy", "敵", "9999", "e"),
-    ("last_met", "最後に会った日時", "2026-12-14 21:03", "w"),
-)
-DETAIL_COLUMNS = (
-    ("dtm", "日時", "2026-12-14 21:03", "w"),
-    ("mode", "モード", "Normal", "w"),
-    ("relation", "関係", "味方", "w"),
-    ("character", "キャラ", "アアアアアア", "w"),
-    ("rank", "順位", "#10", "w"),
-    ("my_rank", "自分の順位", "#10", "w"),
-    ("party", "参加形態", "3人組", "w"),
-)
-
-NO_DATA_MESSAGE = "参加者のデータがありません。[同期] を押してください"
-EMPTY_QUERY_MESSAGE = (
-    "ニックネームの一部を入力してください(全角と半角、大文字と小文字は区別しません)"
-)
-NO_SELECTION_MESSAGE = "左の一覧で人を選ぶと、その人と同じだった試合を表示します"
-NAMES_MISSING_MESSAGE = (
-    "キャラクター名をまだ取得していないので、番号で表示しています。[同期] を押すと名前を取得します"
-)
 # CLI の文面(sync_all.NICKNAME_MISSING_MESSAGE)はコマンドを案内するので、画面では [設定] を案内する
 NICKNAME_MISSING_MESSAGE = "自分のニックネームが未設定です。[設定] で設定してください"
 
@@ -189,11 +154,8 @@ class EncounterApp:
         self._sync_full = True
         self._sync_notes: list[str] = []
         self._closing = False
-        self._search_after_id: str | None = None
         self._poll_after_id: str | None = None
         self._clock_after_id: str | None = None
-        self._summaries: list[PlayerSummary] = []
-        self._selected_nickname: str | None = None
         self.settings_dialog: SettingsDialog | None = None
 
         root.title(WINDOW_TITLE)
@@ -204,7 +166,7 @@ class EncounterApp:
         self._openDatabase()
         self.refreshAll()
         self._clock_after_id = root.after(CLOCK_REFRESH_MS, self._tickClock)
-        self.query_entry.focus_set()
+        self.search_tab.query_entry.focus_set()
 
     # ---- 画面の部品 ----
 
@@ -218,60 +180,33 @@ class EncounterApp:
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
 
-        # 上段: 検索欄、設定、最新の情報を取得、同期、最終同期。80日を超えたら、その下に警告
+        # 上段: 設定、最新の情報を取得、同期、最終同期。80日を超えたら、その下に警告
         top = ttk.Frame(root, padding=(8, 8, 8, 4))
         top.grid(row=0, column=0, sticky="ew")
-        top.columnconfigure(2, weight=1)
-        ttk.Label(top, text="ニックネーム:").grid(row=0, column=0, padx=(0, 4))
-        self.query_var = tk.StringVar()
-        self.query_entry = ttk.Entry(top, textvariable=self.query_var, width=32)
-        self.query_entry.grid(row=0, column=1)
+        top.columnconfigure(3, weight=1)
         self.settings_button = ttk.Button(top, text="設定", command=self.openSettings)
-        self.settings_button.grid(row=0, column=3, padx=(8, 0))
+        self.settings_button.grid(row=0, column=0)
         self.update_button = ttk.Button(top, text="最新の情報を取得", command=self.startUpdate)
-        self.update_button.grid(row=0, column=4, padx=(8, 0))
+        self.update_button.grid(row=0, column=1, padx=(8, 0))
         self.sync_button = ttk.Button(top, text="同期", command=self.startSync)
-        self.sync_button.grid(row=0, column=5, padx=(8, 8))
+        self.sync_button.grid(row=0, column=2, padx=(8, 8))
         self.last_sync_var = tk.StringVar()
         self.last_sync_label = ttk.Label(top, textvariable=self.last_sync_var)
-        self.last_sync_label.grid(row=0, column=6)
+        self.last_sync_label.grid(row=0, column=4)
         self.sync_warning_var = tk.StringVar()
         self.sync_warning_label = ttk.Label(
             top, textvariable=self.sync_warning_var, style="Error.TLabel"
         )
-        self.sync_warning_label.grid(row=1, column=0, columnspan=7, sticky="e", pady=(4, 0))
+        self.sync_warning_label.grid(row=1, column=0, columnspan=5, sticky="e", pady=(4, 0))
         self.sync_warning_label.grid_remove()
-        self.query_var.trace_add("write", self.onQueryChanged)
 
-        # 中段: 左に見つかった人、右にその人と同じだった試合
-        paned = ttk.Panedwindow(root, orient="horizontal")
-        paned.grid(row=1, column=0, sticky="nsew", padx=8)
-        left = ttk.Frame(paned, padding=(0, 0, 6, 0))
-        right = ttk.Frame(paned, padding=(6, 0, 0, 0))
-        paned.add(left, weight=2)
-        paned.add(right, weight=3)
-
-        self.result_var = tk.StringVar()
-        ttk.Label(left, textvariable=self.result_var).grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 4)
+        # 中段: タブ
+        self.notebook = ttk.Notebook(root)
+        self.notebook.grid(row=1, column=0, sticky="nsew", padx=8)
+        self.search_tab = SearchTab(
+            self.notebook, get_conn=lambda: self.conn, get_config=lambda: self.config
         )
-        self.summary_tree = self._makeTree(left, SUMMARY_COLUMNS, row=1, stretch={"nickname"})
-        self.summary_tree.bind("<<TreeviewSelect>>", self.onSummarySelect)
-
-        self.detail_title_var = tk.StringVar(value=NO_SELECTION_MESSAGE)
-        ttk.Label(right, textvariable=self.detail_title_var).grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 4)
-        )
-        self.detail_tree = self._makeTree(
-            right, DETAIL_COLUMNS, row=1, stretch={name for name, *_ in DETAIL_COLUMNS}
-        )
-        ttk.Label(right, text="\n".join(ENCOUNTER_LEGEND_LINES), justify="left").grid(
-            row=2, column=0, columnspan=2, sticky="w", pady=(6, 0)
-        )
-        self.names_hint_var = tk.StringVar()
-        ttk.Label(right, textvariable=self.names_hint_var, style="Error.TLabel").grid(
-            row=3, column=0, columnspan=2, sticky="w"
-        )
+        self.notebook.add(self.search_tab.frame, text=SEARCH_TAB_TITLE)
 
         # 下段: 進捗バー、状態、キャンセル
         bottom = ttk.Frame(root, padding=(8, 4, 8, 8))
@@ -293,36 +228,6 @@ class EncounterApp:
             bottom, text="キャンセル", command=self.cancelSync, state="disabled"
         )
         self.cancel_button.grid(row=0, column=2, padx=(8, 0))
-
-    def _makeTree(
-        self,
-        parent: ttk.Frame,
-        columns: tuple[tuple[str, str, str, str], ...],
-        *,
-        row: int,
-        stretch: set[str],
-    ) -> ttk.Treeview:
-        """見出し付きの表と縦のスクロールバーを置く。列の幅は文字の大きさから決める。"""
-        parent.columnconfigure(0, weight=1)
-        parent.rowconfigure(row, weight=1)
-        tree = ttk.Treeview(
-            parent,
-            columns=[name for name, *_ in columns],
-            show="headings",
-            selectmode="browse",
-            height=TREE_HEIGHT_ROWS,
-        )
-        body_font = tkfont.nametofont("TkDefaultFont")
-        heading_font = tkfont.nametofont("TkHeadingFont")
-        for name, heading, sample, anchor in columns:
-            width = max(heading_font.measure(heading), body_font.measure(sample)) + COLUMN_PADDING
-            tree.heading(name, text=heading, anchor=anchor)
-            tree.column(name, width=width, minwidth=40, anchor=anchor, stretch=name in stretch)
-        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=scrollbar.set)
-        tree.grid(row=row, column=0, sticky="nsew")
-        scrollbar.grid(row=row, column=1, sticky="ns")
-        return tree
 
     def _setStatus(self, text: str, *, error: bool = False) -> None:
         self.status_var.set(text)
@@ -356,116 +261,12 @@ class EncounterApp:
             self.conn = openDb(self.db_path)
         except (ConfigError, SchemaVersionError, sqlite3.Error, OSError) as error:
             self.conn = None
-            self.query_entry.configure(state="disabled")
+            self.search_tab.disable()
             self._setSyncButtons("disabled")
             self.settings_button.configure(state="disabled")
             self._setStatus(f"起動できませんでした: {error}", error=True)
 
-    # ---- 検索 ----
-
-    def onQueryChanged(self, *_args: object) -> None:
-        """文字を打つたびに呼ばれる。最後の入力から200ms たったら検索する。"""
-        if self._search_after_id is not None:
-            self.root.after_cancel(self._search_after_id)
-        self._search_after_id = self.root.after(SEARCH_DEBOUNCE_MS, self.runSearch)
-
-    def runSearch(self) -> None:
-        self._search_after_id = None
-        if self.conn is None:
-            return
-        query = self.query_var.get()
-        if repo.countEncounters(self.conn) == 0:
-            self.result_var.set(NO_DATA_MESSAGE)
-            self._showSummaries([])
-            return
-        if not normalizeNickname(query):
-            self.result_var.set(EMPTY_QUERY_MESSAGE)
-            self._showSummaries([])
-            return
-        exclude_bots = self.config.exclude_bots
-        # 続きがあるかを知るため、1人多く取得する
-        found = searchPlayers(self.conn, query, exclude_bots=exclude_bots, limit=SEARCH_LIMIT + 1)
-        summaries = found[:SEARCH_LIMIT]
-        bot_note = "bot を除く" if exclude_bots else "bot を含む"
-        if not summaries:
-            self.result_var.set(f"見つかりませんでした({bot_note})")
-        elif len(found) > SEARCH_LIMIT:
-            self.result_var.set(
-                f"上位 {SEARCH_LIMIT} 人を表示しています({bot_note})。文字を足すと絞り込めます"
-            )
-        else:
-            self.result_var.set(f"{len(summaries)} 人({bot_note}。完全一致の名前が先頭)")
-        self._showSummaries(summaries)
-
-    def _showSummaries(self, summaries: list[PlayerSummary]) -> None:
-        """見つかった人の表を入れ替える。選んでいた人がまだいれば、選んだままにする。"""
-        self._summaries = summaries
-        tree = self.summary_tree
-        tree.delete(*tree.get_children())
-        for index, summary in enumerate(summaries):
-            tree.insert(
-                "",
-                "end",
-                iid=str(index),
-                values=(
-                    summary.nickname,
-                    summary.ally_count,
-                    summary.enemy_count,
-                    formatDtm(summary.last_met),
-                ),
-            )
-        nicknames = [summary.nickname for summary in summaries]
-        if self._selected_nickname in nicknames:
-            target = self._selected_nickname
-        elif len(nicknames) == 1:
-            # 1人だけ見つかったときは、その人を選ぶ(CLI と同じ)
-            target = nicknames[0]
-        else:
-            self._clearDetails()
-            return
-        iid = str(nicknames.index(target))
-        tree.selection_set(iid)
-        tree.see(iid)
-        self._showDetails(target)
-
-    def onSummarySelect(self, _event: object = None) -> None:
-        selection = self.summary_tree.selection()
-        if not selection:
-            return
-        try:
-            nickname = self._summaries[int(selection[0])].nickname
-        except ValueError, IndexError:
-            return
-        if nickname != self._selected_nickname:
-            self._showDetails(nickname)
-
-    def _showDetails(self, nickname: str) -> None:
-        if self.conn is None:
-            return
-        self._selected_nickname = nickname
-        details = listEncounters(self.conn, nickname, exclude_bots=self.config.exclude_bots)
-        tree = self.detail_tree
-        tree.delete(*tree.get_children())
-        for detail in details:
-            tree.insert(
-                "",
-                "end",
-                values=(
-                    formatDtm(detail.start_dtm),
-                    formatMode(detail.matching_mode),
-                    formatRelation(detail.relation),
-                    formatCharacter(detail.character_name, detail.character_num),
-                    formatRank(detail.game_rank),
-                    formatRank(detail.my_game_rank),
-                    formatParty(detail.pre_made),
-                ),
-            )
-        self.detail_title_var.set(f"{nickname} と同じだった試合({len(details)} 件、新しい順)")
-
-    def _clearDetails(self) -> None:
-        self._selected_nickname = None
-        self.detail_tree.delete(*self.detail_tree.get_children())
-        self.detail_title_var.set(NO_SELECTION_MESSAGE)
+    # ---- 表示の更新 ----
 
     def refreshLastSync(self) -> None:
         if self.conn is None:
@@ -489,15 +290,10 @@ class EncounterApp:
         else:
             self.sync_warning_label.grid()
 
-    def refreshNamesHint(self) -> None:
-        missing = self.conn is not None and repo.countCharacterNames(self.conn) == 0
-        self.names_hint_var.set(NAMES_MISSING_MESSAGE if missing else "")
-
     def refreshAll(self) -> None:
-        """検索結果、最終同期、キャラクター名の案内を、DB の今の内容で表示し直す。"""
-        self.runSearch()
+        """タブの中身と最終同期を、DB の今の内容で表示し直す。"""
+        self.search_tab.refresh()
         self.refreshLastSync()
-        self.refreshNamesHint()
 
     def _tickClock(self) -> None:
         # 「○分前」を進めるため、1分ごとに表示し直す
@@ -533,7 +329,7 @@ class EncounterApp:
         self.config = config
         self._setStatus("設定を保存しました")
         # bot を除くかどうかが変わったかもしれないので、検索をやり直す
-        self.runSearch()
+        self.search_tab.runSearch()
 
     def _onSettingsClosed(self) -> None:
         self.settings_dialog = None
@@ -680,7 +476,7 @@ class EncounterApp:
                 if not message.ok:
                     self._sync_notes.append(message.describe())
                 # 名前は手順1で保存済みなので、同期の途中でも案内を消す(検索でも名前が出る)
-                self.refreshNamesHint()
+                self.search_tab.refreshNamesHint()
             case MyGamesProgress():
                 self._showProgress(
                     f"[{STEP_MY_GAMES}/{STEP_COUNT}] 自分の試合一覧: "
@@ -807,7 +603,8 @@ class EncounterApp:
         if self.destroyed:
             return
         self.destroyed = True
-        for after_id in (self._search_after_id, self._poll_after_id, self._clock_after_id):
+        self.search_tab.cancelPending()
+        for after_id in (self._poll_after_id, self._clock_after_id):
             if after_id is not None:
                 self.root.after_cancel(after_id)
         if self.conn is not None:
