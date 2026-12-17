@@ -17,7 +17,12 @@ from er_encounter_search.gui import app as app_module
 from er_encounter_search.gui.app import EncounterApp
 from er_encounter_search.gui.stats_tab import (
     NO_GAMES_MESSAGE,
+    NO_STATS_GAMES_MESSAGE,
     STATS_COLUMNS,
+    VIEW_COLUMNS,
+    VIEW_FILTERS,
+    WIDEST_VIEW,
+    formatAmount,
     formatAverage,
     formatRate,
 )
@@ -58,11 +63,44 @@ def at(days: int, hour: int) -> str:
     return day.isoformat()
 
 
+# 自分の成績(偽の値): (自分のキャラ, 順位) から成績
+OWN_STATS = {
+    (10, 1): {
+        "playerKill": 5,
+        "playerAssistant": 3,
+        "playerDeaths": 0,
+        "damageToPlayer": 20000,
+        "preMade": 3,
+        "killDetails": {"30": 2, "40": 1},
+        "deathDetails": {},
+    },
+    (10, 2): {
+        "playerKill": 1,
+        "playerAssistant": 1,
+        "playerDeaths": 2,
+        "damageToPlayer": 8001,
+        "preMade": 1,
+        "killDetails": {"30": 1},
+        "deathDetails": {"30": 1, "50": 1},
+    },
+    (11, 1): {
+        "playerKill": 3,
+        "playerAssistant": 0,
+        "playerDeaths": 1,
+        "damageToPlayer": 12345,
+        "preMade": 1,
+        "killDetails": {"30": 3},
+        "deathDetails": {"30": 1},
+    },
+}
+
+
 def addSampleGames(conn) -> None:
     """自分のキャラ10で6試合(#1〜#6)、11で2試合(#1、#8)。どれも参加者を取得済み。
 
     ほかに、120日前の試合(既定の直近90日では数えない)と Cobalt の試合(数えない)。
     敵には、毎試合キャラ30がいる。キャラ10の #1 の試合だけ、敵にキャラ40の bot がいる。
+    自分の成績(偽の値)があるのは、キャラ10の #1 と #2、キャラ11の #1 の3試合(OWN_STATS)。
     """
     with db.transaction(conn):
         repo.replaceGameNames(
@@ -85,6 +123,7 @@ def addSampleGames(conn) -> None:
                 my_character=my_character,
                 my_rank=rank,
                 participants=enemies,
+                own_stats=OWN_STATS.get((my_character, rank)),
             )
     addGame(conn, 100, at(120, 21), mode=2, my_character=10, my_rank=8)
     addGame(conn, 101, at(1, 21), mode=6, my_character=10, my_rank=1)
@@ -142,14 +181,29 @@ def testDefaultViewShowsOverallThenMostPlayedCharacters(isolated, tk_root):
     addSampleGames(app.conn)
     openStats(app, tk_root)
 
-    assert displayedColumns(app) == ["label", "games", "avg_rank", "win_rate", "top3_rate"]
-    # 全体: 順位 1〜6 と 1、8 の8試合。平均 30/8=3.75、1位 2/8、3位以内 4/8
-    assert tableRows(app) == [
-        ("全体", "8", "3.8", "25%", "50%"),
-        ("ビヒョン", "6", "3.5", "17%", "50%"),
-        ("アヤ", "2", "4.5", "50%", "50%"),
+    assert displayedColumns(app) == [
+        "label",
+        "games",
+        "avg_rank",
+        "win_rate",
+        "top3_rate",
+        "avg_kills",
+        "avg_assists",
+        "avg_deaths",
+        "avg_damage",
     ]
-    assert app.stats_tab.info_var.get() == "対象: 自分の順位がある試合 8 件(Cobalt は数えません)"
+    # 全体: 順位 1〜6 と 1、8 の8試合。平均 30/8=3.75、1位 2/8、3位以内 4/8
+    # 平均キルなどは、成績がある3試合で出す。ダメージは 40346/3 = 13448.7
+    # ビヒョンのダメージは (20000+8001)/2 = 14000.5 で、四捨五入して 14,001
+    assert tableRows(app) == [
+        ("全体", "8", "3.8", "25%", "50%", "3.0", "1.3", "1.0", "13,449"),
+        ("ビヒョン", "6", "3.5", "17%", "50%", "3.0", "2.0", "1.0", "14,001"),
+        ("アヤ", "2", "4.5", "50%", "50%", "3.0", "0.0", "1.0", "12,345"),
+    ]
+    assert app.stats_tab.info_var.get() == (
+        "対象: 自分の順位がある試合 8 件(Cobalt は数えません)。"
+        "平均キルなどは、成績がある試合 3 / 8 件で出します"
+    )
     # 並べ方の印は試合数の列(大きい順)
     assert app.stats_tab.tree.heading("games", "text") == "試合数 ▼"
     assert app.stats_tab.tree.heading("label", "text") == "キャラ"
@@ -194,7 +248,8 @@ def testSwitchingViewsDoesNotWidenTheWindow(isolated, tk_root):
     columns_width = sum(tree.column(name, "width") for name in displayedColumns(app))
     assert tree.winfo_width() - columns_width < 10  # 1列目が広がって、表いっぱいに列がある
 
-    for label in ("敵のキャラ", "時間帯", "敵のキャラ", "自分のキャラ"):
+    labels = [label for label, _view in VIEW_FILTERS]
+    for label in (*labels, "敵のキャラ", "自分のキャラ"):
         chooseView(app, label)
         tk_root.update()
         assert tk_root.winfo_width() == width, label
@@ -297,7 +352,7 @@ def testEmptyDbSaysSyncFirst(isolated, tk_root):
     app = makeApp(tk_root)
     openStats(app, tk_root)
 
-    assert tableRows(app) == [("全体", "0", "-", "-", "-")]
+    assert tableRows(app) == [("全体", "0", "-", "-", "-", "-", "-", "-", "-")]
     assert app.stats_tab.info_var.get() == NO_GAMES_MESSAGE
     addGame(app.conn, 1, at(200, 21))
     app.stats_tab.refresh()
@@ -329,6 +384,118 @@ def testStatsTabIsDisabledWhenDbCannotBeOpened(isolated, monkeypatch, tk_root):
     openStats(app, tk_root)
     assert tab.tree.get_children() == ()
     assert app.status_var.get().startswith("起動できませんでした")
+
+
+def testPartyViewIsInPartySizeOrder(isolated, tk_root):
+    app = makeApp(tk_root)
+    addSampleGames(app.conn)
+    openStats(app, tk_root)
+    chooseView(app, "パーティの人数")
+
+    assert displayedColumns(app) == ["label", "games", "avg_rank", "win_rate", "top3_rate"]
+    assert app.stats_tab.tree.heading("label", "text") == "パーティ ▲"
+    # ソロ: #2 と #1。3人組: #1。成績がない5試合(#3、#4、#5、#6、#8)は「不明」で最後
+    assert tableRows(app) == [
+        ("全体", "8", "3.8", "25%", "50%"),
+        ("ソロ", "2", "1.5", "50%", "100%"),
+        ("3人組", "1", "1.0", "100%", "100%"),
+        ("不明", "5", "5.2", "0%", "20%"),
+    ]
+    assert app.stats_tab.info_var.get().endswith("人数が分かるのは、成績がある試合 3 件です")
+    assert "パーティの人数" in app.stats_tab.legend_var.get()
+
+
+def testKilledCharactersView(isolated, tk_root):
+    app = makeApp(tk_root)
+    addSampleGames(app.conn)
+    openStats(app, tk_root)
+    chooseView(app, "自分が倒したキャラ")
+
+    tree = app.stats_tab.tree
+    assert displayedColumns(app) == ["label", "count", "count_share", "appeared"]
+    assert tree.heading("label", "text") == "倒したキャラ"
+    assert tree.heading("count", "text") == "倒した回数 ▼"
+    # 成績がある3試合で、30 を 2+1+3 回、40(bot)を1回。どれも参加者を取得済み
+    assert tableRows(app) == [
+        ("全体", "7", "100%", "3"),
+        ("ヤン", "6", "86%", "3"),
+        ("40", "1", "14%", "1"),
+    ]
+    assert app.stats_tab.info_var.get() == (
+        "対象: 自分の成績がある試合 3 件(Cobalt は数えません)。"
+        "敵にいた試合は、そのうち参加者を取得済みの 3 件で数えます"
+    )
+    assert "bot を倒した分も入ります" in app.stats_tab.legend_var.get()
+
+    # 「5試合以上だけ」は、敵にいた試合の数で比べる
+    app.stats_tab.min_games_check.invoke()
+    assert [row[0] for row in tableRows(app)] == ["全体"]
+    assert app.stats_tab.info_var.get().endswith("敵にいた試合が5未満の 2 行を隠しています")
+
+
+def testKilledByCharactersView(isolated, tk_root):
+    app = makeApp(tk_root)
+    addSampleGames(app.conn)
+    openStats(app, tk_root)
+    chooseView(app, "自分を倒したキャラ")
+
+    tree = app.stats_tab.tree
+    assert tree.heading("label", "text") == "自分を倒したキャラ"
+    assert tree.heading("count", "text") == "倒された回数 ▼"
+    # 50 は敵にいたことがない(参加者の中にいない)
+    assert tableRows(app) == [
+        ("全体", "3", "100%", "3"),
+        ("ヤン", "2", "67%", "3"),
+        ("50", "1", "33%", "0"),
+    ]
+    # 順位の切り口に戻すと、見出しと並べ方も戻る
+    chooseView(app, "自分のキャラ")
+    assert tree.heading("games", "text") == "試合数 ▼"
+    assert app.stats_tab.legend_var.get().startswith("凡例(平均順位")
+
+
+def testCountViewWithoutStatsSaysWhy(isolated, tk_root):
+    app = makeApp(tk_root)
+    openStats(app, tk_root)
+    chooseView(app, "自分が倒したキャラ")
+    assert tableRows(app) == [("全体", "0", "-", "0")]
+    assert app.stats_tab.info_var.get() == NO_GAMES_MESSAGE
+
+    addGame(app.conn, 1, at(1, 21))  # 成績がない試合
+    app.stats_tab.refresh()
+    assert app.stats_tab.info_var.get() == NO_STATS_GAMES_MESSAGE
+
+
+def testLegendKeepsTheSameHeightForEveryView(isolated, tk_root):
+    app = makeApp(tk_root)
+    openStats(app, tk_root)
+    legend = app.stats_tab.legend_var
+    heights = set()
+    for label, _view in VIEW_FILTERS:
+        chooseView(app, label)
+        heights.add(len(legend.get().split("\n")))
+    assert heights == {5}
+
+
+def testDefaultViewIsTheWidest(isolated, tk_root):
+    # 表を作ったときの切り口(WIDEST_VIEW)より列の幅の合計が大きい切り口があると、
+    # その切り口に変えたときにウィンドウが広がる
+    app = makeApp(tk_root)
+    tree = app.stats_tab.tree
+
+    def total(view: str) -> int:
+        return sum(tree.column(name, "width") for name in VIEW_COLUMNS[view] if name != "label")
+
+    assert all(total(view) <= total(WIDEST_VIEW) for view in VIEW_COLUMNS)
+
+
+def testFormatAmount():
+    assert [formatAmount(v) for v in (None, 0, 14000.5, 1234567.4)] == [
+        "-",
+        "0",
+        "14,001",
+        "1,234,567",
+    ]
 
 
 def testFormatRoundsHalfUp():

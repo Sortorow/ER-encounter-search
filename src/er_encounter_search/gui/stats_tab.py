@@ -1,8 +1,12 @@
-"""成績のタブ。docs/PLAN_STATS.md 3.2節。
+"""成績のタブ。docs/PLAN_STATS.md 3.2節と4.5節。
 
-- 切り口(自分のキャラ、味方のキャラ、敵のキャラ、時間帯、曜日)を選び、自分の順位を集計する。
+- 切り口を選んで集計する。順位の切り口(自分のキャラ、味方のキャラ、敵のキャラ、パーティの人数、
+  時間帯、曜日)は自分の順位を、回数の切り口(自分が倒したキャラ、自分を倒したキャラ)は回数を出す。
+- 自分のキャラの切り口には、自分の成績がある試合だけで出した、1試合あたりのキル、アシスト、デス、
+  ダメージも出す。
 - 一番上に「全体」の行(比べる基準)。見出しをクリックすると並べ替える(全体の行は上のまま)。
 - 絞り込みはモード(Cobalt は選べない)と期間。「5試合以上だけ」で、試合数の少ない行を隠す。
+- 凡例は切り口に合わせて変える。行の数はそろえて、切り口を変えても画面の高さが変わらないようにする。
 """
 
 import sqlite3
@@ -16,17 +20,25 @@ from typing import Any
 
 from er_encounter_search.config import AppConfig
 from er_encounter_search.core.stats_local import (
+    COUNT_VIEWS,
     PARTICIPANT_VIEWS,
     VIEW_ALLY_CHARACTER,
     VIEW_ENEMY_CHARACTER,
     VIEW_HOUR,
+    VIEW_KILLED,
+    VIEW_KILLED_BY,
     VIEW_MY_CHARACTER,
+    VIEW_PARTY,
     VIEW_WEEKDAY,
+    CountRow,
+    CountTable,
+    OwnAverages,
     StatsRow,
     StatsTable,
+    computeCounts,
     computeStats,
 )
-from er_encounter_search.display import formatCharacter
+from er_encounter_search.display import formatCharacter, formatParty
 from er_encounter_search.gui.widgets import (
     DEFAULT_PERIOD_FILTER,
     PERIOD_FILTERS,
@@ -44,6 +56,9 @@ VIEW_FILTERS = (
     ("自分のキャラ", VIEW_MY_CHARACTER),
     ("味方のキャラ", VIEW_ALLY_CHARACTER),
     ("敵のキャラ", VIEW_ENEMY_CHARACTER),
+    ("自分が倒したキャラ", VIEW_KILLED),
+    ("自分を倒したキャラ", VIEW_KILLED_BY),
+    ("パーティの人数", VIEW_PARTY),
     ("時間帯", VIEW_HOUR),
     ("曜日", VIEW_WEEKDAY),
 )
@@ -65,33 +80,145 @@ STATS_COLUMNS = (
     ("avg_rank", "平均順位", "10.0", "e"),
     ("win_rate", "1位率", "100%", "e"),
     ("top3_rate", "3位以内率", "100%", "e"),
+    ("avg_kills", "平均キル", "99.9", "e"),
+    ("avg_assists", "平均アシスト", "99.9", "e"),
+    ("avg_deaths", "平均デス", "99.9", "e"),
+    ("avg_damage", "平均ダメージ", "99,999", "e"),
+    # 回数の見出しは切り口で変える(COUNT_HEADINGS)。幅は長いほうの見出しで決める
+    ("count", "倒された回数", "9999", "e"),
+    ("count_share", "全体に占める割合", "100%", "e"),
+    ("appeared", "敵にいた試合", "9999", "e"),
 )
-# 敵にいた割合は、敵のキャラの切り口でだけ出す
-SHARE_COLUMN = "share"
+COLUMN_NAMES = tuple(name for name, *_ in STATS_COLUMNS)
+RANK_COLUMNS = ("label", "games", "avg_rank", "win_rate", "top3_rate")
+COUNT_COLUMNS = ("label", "count", "count_share", "appeared")
+# 切り口ごとに出す列
+VIEW_COLUMNS = {
+    VIEW_MY_CHARACTER: (*RANK_COLUMNS, "avg_kills", "avg_assists", "avg_deaths", "avg_damage"),
+    VIEW_ALLY_CHARACTER: RANK_COLUMNS,
+    VIEW_ENEMY_CHARACTER: ("label", "games", "share", "avg_rank", "win_rate", "top3_rate"),
+    VIEW_KILLED: COUNT_COLUMNS,
+    VIEW_KILLED_BY: COUNT_COLUMNS,
+    VIEW_PARTY: RANK_COLUMNS,
+    VIEW_HOUR: RANK_COLUMNS,
+    VIEW_WEEKDAY: RANK_COLUMNS,
+}
+# 表を作ったときに出しておく切り口(列の幅の合計がいちばん大きい)。ほかの切り口では、
+# 外した列の幅を1列目に足すので、表の幅(とウィンドウの幅)はこの切り口で決まる
+WIDEST_VIEW = VIEW_MY_CHARACTER
 # 1列目の見出し(切り口ごと)
 LABEL_HEADINGS = {
     VIEW_MY_CHARACTER: "キャラ",
     VIEW_ALLY_CHARACTER: "味方のキャラ",
     VIEW_ENEMY_CHARACTER: "敵のキャラ",
+    VIEW_KILLED: "倒したキャラ",
+    VIEW_KILLED_BY: "自分を倒したキャラ",
+    VIEW_PARTY: "パーティ",
     VIEW_HOUR: "時間帯",
     VIEW_WEEKDAY: "曜日",
 }
-# 初めてクリックしたときに大きい順にする列(多い、高いほうを先に見たい列)
-FIRST_DESCENDING_COLUMNS = ("games", "share", "win_rate", "top3_rate")
+COUNT_HEADINGS = {VIEW_KILLED: "倒した回数", VIEW_KILLED_BY: "倒された回数"}
+# 1列目の順(人数、時刻)に並べる切り口。ほかは試合数か回数の多い順
+ORDERED_VIEWS = frozenset({VIEW_PARTY, VIEW_HOUR, VIEW_WEEKDAY})
+# 初めてクリックしたときに大きい順にする列(多い、高いほうを先に見たい列)。
+# 平均順位と平均デスは、小さいほうがよいので小さい順から
+FIRST_DESCENDING_COLUMNS = (
+    "games",
+    "share",
+    "win_rate",
+    "top3_rate",
+    "avg_kills",
+    "avg_assists",
+    "avg_damage",
+    "count",
+    "count_share",
+    "appeared",
+)
 WEEKDAY_NAMES = ("月", "火", "水", "木", "金", "土", "日")
 OVERALL_LABEL = "全体"
 OVERALL_IID = "overall"
 UNKNOWN_CHARACTER_LABEL = "不明"
+NO_AVERAGES = OwnAverages(0, None, None, None, None)
 
 NO_GAMES_MESSAGE = "自分の試合のデータがありません。[同期] を押してください"
-STATS_LEGEND_LINES = [
-    "凡例(平均順位、1位率、3位以内率は、自分のチームの順位)",
-    "  全体: 対象の試合すべて。各行と比べる基準です",
-    "  味方のキャラ、敵のキャラ: そのキャラが味方(敵)にいた試合での、自分の順位",
-    "  敵にいた割合: 対象の試合のうち、そのキャラが敵にいた試合の割合",
-    "  時間帯、曜日: 試合の開始時刻で分けます(API が返した時刻のまま)",
-    "  Normal には7チームの試合があるので、Normal と Rank を混ぜた平均順位は少しずれます",
-]
+NO_MATCHING_GAMES_MESSAGE = "この条件で数える試合はありません。モードか期間を変えてください"
+NO_STATS_GAMES_MESSAGE = (
+    "この条件で、自分の成績がある試合はありません。モードか期間を変えてください"
+    "(API が返す直近90日より前の試合には、成績がありません)"
+)
+
+# 凡例(切り口ごと)
+_RANK_LEGEND_TITLE = "凡例(平均順位、1位率、3位以内率は、自分のチームの順位)"
+_OVERALL_LEGEND = "  全体: 対象の試合すべて。各行と比べる基準です"
+_MIXED_MODES_LEGEND = (
+    "  Normal には7チームの試合があるので、Normal と Rank を混ぜた平均順位は少しずれます"
+)
+_APPEARED_LEGEND = (
+    "  敵にいた試合: そのキャラが敵にいた試合の数(参加者を取得済みの試合で数えます。bot も含みます)"
+)
+VIEW_LEGENDS: dict[str, tuple[str, ...]] = {
+    VIEW_MY_CHARACTER: (
+        _RANK_LEGEND_TITLE,
+        _OVERALL_LEGEND,
+        "  平均キル、平均アシスト、平均デス、平均ダメージ: 1試合あたり。"
+        "自分の成績がある試合だけで出します",
+        _MIXED_MODES_LEGEND,
+    ),
+    VIEW_ALLY_CHARACTER: (
+        _RANK_LEGEND_TITLE,
+        _OVERALL_LEGEND,
+        "  味方のキャラ: そのキャラが味方にいた試合での、自分の順位",
+        _MIXED_MODES_LEGEND,
+    ),
+    VIEW_ENEMY_CHARACTER: (
+        _RANK_LEGEND_TITLE,
+        _OVERALL_LEGEND,
+        "  敵のキャラ: そのキャラが敵にいた試合での、自分の順位",
+        "  敵にいた割合: 対象の試合のうち、そのキャラが敵にいた試合の割合",
+        _MIXED_MODES_LEGEND,
+    ),
+    VIEW_KILLED: (
+        "凡例",
+        "  全体: 対象の試合すべての合計",
+        "  倒した回数: 自分がそのキャラを倒した回数(bot を倒した分も入ります)",
+        "  全体に占める割合: 倒した回数の合計のうち、そのキャラの分",
+        _APPEARED_LEGEND,
+    ),
+    VIEW_KILLED_BY: (
+        "凡例",
+        "  全体: 対象の試合すべての合計",
+        "  倒された回数: 自分がそのキャラに倒された回数(bot に倒された分も入ります)",
+        "  全体に占める割合: 倒された回数の合計のうち、そのキャラの分",
+        _APPEARED_LEGEND,
+    ),
+    VIEW_PARTY: (
+        _RANK_LEGEND_TITLE,
+        _OVERALL_LEGEND,
+        "  パーティの人数: 自分がマッチングに入ったときの人数。自分の成績がない試合は「不明」",
+        _MIXED_MODES_LEGEND,
+    ),
+    VIEW_HOUR: (
+        _RANK_LEGEND_TITLE,
+        _OVERALL_LEGEND,
+        "  時間帯: 試合の開始時刻で分けます(API が返した時刻のまま)",
+        _MIXED_MODES_LEGEND,
+    ),
+    VIEW_WEEKDAY: (
+        _RANK_LEGEND_TITLE,
+        _OVERALL_LEGEND,
+        "  曜日: 試合の開始日で分けます(API が返した時刻のまま)",
+        _MIXED_MODES_LEGEND,
+    ),
+}
+# 凡例の行の数(いちばん多い切り口に合わせる)
+LEGEND_LINES = max(len(lines) for lines in VIEW_LEGENDS.values())
+
+
+def legendText(view: str) -> str:
+    """凡例の文字。行が少ない切り口は、空白の行で LEGEND_LINES 行にそろえる。"""
+    lines = list(VIEW_LEGENDS[view])
+    lines += [" "] * (LEGEND_LINES - len(lines))
+    return "\n".join(lines)
 
 
 def roundHalfUp(value: float, places: int, *, scale: int = 1) -> Decimal:
@@ -112,14 +239,28 @@ def formatRate(value: float | None) -> str:
     return "-" if value is None else f"{roundHalfUp(value, 0, scale=100)}%"
 
 
-def rowLabel(view: str, row: StatsRow) -> str:
+def formatAmount(value: float | None) -> str:
+    """量(ダメージなど)。整数に四捨五入して、3桁ごとにカンマを入れる。"""
+    return "-" if value is None else f"{int(roundHalfUp(value, 0)):,}"
+
+
+def rowLabel(view: str, row: StatsRow | CountRow) -> str:
     if view == VIEW_HOUR:
         return f"{row.key}時台"
     if view == VIEW_WEEKDAY:
         return f"{WEEKDAY_NAMES[row.key]}曜日" if row.key is not None else UNKNOWN_CHARACTER_LABEL
     if row.key is None:
         return UNKNOWN_CHARACTER_LABEL
+    if view == VIEW_PARTY:
+        return formatParty(row.key)
     return formatCharacter(row.name, row.key)
+
+
+def rowGames(row: StatsRow | CountRow) -> int:
+    """「5試合以上だけ」で比べる試合の数。回数の切り口では、そのキャラが敵にいた試合の数。"""
+    if isinstance(row, CountRow):
+        return row.appeared or 0
+    return row.stats.games
 
 
 class StatsTab:
@@ -140,7 +281,7 @@ class StatsTab:
         self._get_conn = get_conn
         self._get_config = get_config
         self._now = now
-        self._table: StatsTable | None = None
+        self._table: StatsTable | CountTable | None = None
         self._shown_view: str | None = None
         self.frame = ttk.Frame(parent, padding=(8, 8, 8, 4))
         self._buildWidgets()
@@ -153,7 +294,7 @@ class StatsTab:
         # 上: 切り口と絞り込み
         filter_row = ttk.Frame(frame)
         filter_row.grid(row=0, column=0, sticky="w", pady=(0, 8))
-        ttk.Label(filter_row, text="切り口:").grid(row=0, column=0, padx=(0, 4))
+        ttk.Label(filter_row, text="表示:").grid(row=0, column=0, padx=(0, 4))
         self.view_var = tk.StringVar(value=DEFAULT_VIEW_FILTER)
         self.view_combo = makeChoiceCombo(
             filter_row,
@@ -208,9 +349,13 @@ class StatsTab:
             on_change=self._render,
             first_descending=FIRST_DESCENDING_COLUMNS,
         )
+        # 初めは、列がいちばん多い切り口の列だけを出す(すべての列を出すと、その幅の合計で
+        # 表が求める幅が決まり、ウィンドウが広がるため。_showColumns を参照)
+        self.tree.configure(displaycolumns=VIEW_COLUMNS[WIDEST_VIEW])
         # 1列目の幅の下限(_showColumns を参照)
         self._label_width = self.tree.column("label", "width")
-        ttk.Label(frame, text="\n".join(STATS_LEGEND_LINES), justify="left").grid(
+        self.legend_var = tk.StringVar(value=legendText(WIDEST_VIEW))
+        ttk.Label(frame, textvariable=self.legend_var, justify="left").grid(
             row=3, column=0, sticky="w", pady=(6, 0)
         )
 
@@ -224,13 +369,18 @@ class StatsTab:
         view = self.selectedView()
         if view != self._shown_view:
             self._applyView(view)
-        self._table = computeStats(
-            conn,
-            view,
-            modes=dict(MODE_FILTERS)[self.mode_var.get()],
-            since=sinceForPeriod(self.period_var.get(), self._now()),
-            exclude_bots=self._get_config().exclude_bots,
-        )
+        modes = dict(MODE_FILTERS)[self.mode_var.get()]
+        since = sinceForPeriod(self.period_var.get(), self._now())
+        if view in COUNT_VIEWS:
+            self._table = computeCounts(conn, view, modes=modes, since=since)
+        else:
+            self._table = computeStats(
+                conn,
+                view,
+                modes=modes,
+                since=since,
+                exclude_bots=self._get_config().exclude_bots,
+            )
         self._render()
 
     def disable(self) -> None:
@@ -245,18 +395,20 @@ class StatsTab:
     # ---- 表示 ----
 
     def _applyView(self, view: str) -> None:
-        """切り口を変えたときに、1列目の見出し、出す列、並べ方を切り口に合わせる。"""
+        """切り口を変えたときに、見出し、出す列、並べ方、凡例を切り口に合わせる。"""
         self._shown_view = view
         self.sorter.setHeading("label", LABEL_HEADINGS[view])
-        columns = [name for name, *_ in STATS_COLUMNS]
-        if view != VIEW_ENEMY_CHARACTER:
-            columns.remove(SHARE_COLUMN)
-        self._showColumns(columns)
-        if view in (VIEW_HOUR, VIEW_WEEKDAY):
-            # 時間帯と曜日は、時刻の順に並べる
+        if view in COUNT_HEADINGS:
+            self.sorter.setHeading("count", COUNT_HEADINGS[view])
+        self._showColumns(list(VIEW_COLUMNS[view]))
+        if view in ORDERED_VIEWS:
+            # パーティの人数、時間帯、曜日は、人数や時刻の順に並べる
             self.sorter.setOrder("label", descending=False)
+        elif view in COUNT_VIEWS:
+            self.sorter.setOrder("count", descending=True)
         else:
             self.sorter.setOrder("games", descending=True)
+        self.legend_var.set(legendText(view))
 
     def _showColumns(self, columns: list[str]) -> None:
         """出す列を変える。表全体の幅は変えずに、足した(外した)列の幅を1列目から引く(に足す)。
@@ -287,10 +439,10 @@ class StatsTab:
         if table is None:
             return
         view = table.view
-        rows = table.rows
+        rows: list[StatsRow] | list[CountRow] = table.rows
         hidden = 0
         if self.min_games_var.get():
-            shown = [row for row in rows if row.stats.games >= MIN_GAMES]
+            shown = [row for row in rows if rowGames(row) >= MIN_GAMES]
             hidden = len(rows) - len(shown)
             rows = shown
         tree.insert(
@@ -306,46 +458,87 @@ class StatsTab:
             tree.insert("", "end", iid=str(index), values=self._values(view, row))
         self.info_var.set(self._describe(table, hidden))
 
-    def _values(self, view: str, row: StatsRow, *, overall: bool = False) -> tuple[str, ...]:
+    def _cells(
+        self, view: str, row: StatsRow | CountRow, *, overall: bool = False
+    ) -> dict[str, tuple[str, Any]]:
+        """列ごとの (表示する文字, 並べ替えで比べる値)。その切り口で使わない列は空。"""
+        cells: dict[str, tuple[str, Any]] = dict.fromkeys(COLUMN_NAMES, ("", None))
+        cells["label"] = (OVERALL_LABEL if overall else rowLabel(view, row), None)
+        if isinstance(row, CountRow):
+            cells["count"] = (str(row.count), row.count)
+            cells["count_share"] = (formatRate(row.share), row.share)
+            cells["appeared"] = ("-" if row.appeared is None else str(row.appeared), row.appeared)
+            return cells
         stats = row.stats
-        return (
-            OVERALL_LABEL if overall else rowLabel(view, row),
-            str(stats.games),
-            "-" if overall else formatRate(row.share),
-            formatAverage(stats.avg_rank),
-            formatRate(stats.win_rate),
-            formatRate(stats.top3_rate),
-        )
+        averages = row.averages or NO_AVERAGES
+        cells["games"] = (str(stats.games), stats.games)
+        cells["share"] = ("-" if overall else formatRate(row.share), row.share)
+        cells["avg_rank"] = (formatAverage(stats.avg_rank), stats.avg_rank)
+        cells["win_rate"] = (formatRate(stats.win_rate), stats.win_rate)
+        cells["top3_rate"] = (formatRate(stats.top3_rate), stats.top3_rate)
+        cells["avg_kills"] = (formatAverage(averages.kills), averages.kills)
+        cells["avg_assists"] = (formatAverage(averages.assists), averages.assists)
+        cells["avg_deaths"] = (formatAverage(averages.deaths), averages.deaths)
+        cells["avg_damage"] = (formatAmount(averages.damage), averages.damage)
+        return cells
 
-    def _sortValue(self, view: str, row: StatsRow, column: str) -> Any:
-        stats = row.stats
+    def _values(
+        self, view: str, row: StatsRow | CountRow, *, overall: bool = False
+    ) -> tuple[str, ...]:
+        cells = self._cells(view, row, overall=overall)
+        return tuple(cells[name][0] for name in COLUMN_NAMES)
+
+    def _sortValue(self, view: str, row: StatsRow | CountRow, column: str) -> Any:
         if column == "label":
-            if view in (VIEW_HOUR, VIEW_WEEKDAY) or row.key is None:
+            if view in ORDERED_VIEWS or row.key is None:
                 return row.key
             return rowLabel(view, row)
-        return {
-            "games": stats.games,
-            "share": row.share,
-            "avg_rank": stats.avg_rank,
-            "win_rate": stats.win_rate,
-            "top3_rate": stats.top3_rate,
-        }[column]
+        return self._cells(view, row)[column][1]
 
-    def _describe(self, table: StatsTable, hidden: int) -> str:
+    def _describe(self, table: StatsTable | CountTable, hidden: int) -> str:
+        if isinstance(table, CountTable):
+            text = self._describeCounts(table)
+            games_label = "敵にいた試合"
+        else:
+            text = self._describeRanks(table)
+            games_label = "試合数"
+        if text is None:
+            return self._describeEmpty(table)
+        if hidden:
+            text += f"。{games_label}が{MIN_GAMES}未満の {hidden} 行を隠しています"
+        return text
+
+    def _describeEmpty(self, table: StatsTable | CountTable) -> str:
+        conn = self._get_conn()
+        if conn is not None and repo.countMyGames(conn) == 0:
+            return NO_GAMES_MESSAGE
+        return (
+            NO_STATS_GAMES_MESSAGE if isinstance(table, CountTable) else NO_MATCHING_GAMES_MESSAGE
+        )
+
+    def _describeRanks(self, table: StatsTable) -> str | None:
         games = table.overall.stats.games
         if games == 0:
-            conn = self._get_conn()
-            if conn is not None and repo.countMyGames(conn) == 0:
-                return NO_GAMES_MESSAGE
-            return "この条件で数える試合はありません。モードか期間を変えてください"
+            return None
         if table.view in PARTICIPANT_VIEWS:
             bot_note = "bot を除く" if self._get_config().exclude_bots else "bot を含む"
-            text = (
+            return (
                 f"対象: 参加者を取得済みで、自分の順位がある試合 {games} 件"
                 f"(同じキャラが2人いても1試合と数えます。{bot_note})"
             )
-        else:
-            text = f"対象: 自分の順位がある試合 {games} 件(Cobalt は数えません)"
-        if hidden:
-            text += f"。試合数が{MIN_GAMES}未満の {hidden} 行を隠しています"
+        text = f"対象: 自分の順位がある試合 {games} 件(Cobalt は数えません)"
+        if table.view == VIEW_MY_CHARACTER:
+            with_stats = (table.overall.averages or NO_AVERAGES).games
+            text += f"。平均キルなどは、成績がある試合 {with_stats} / {games} 件で出します"
+        elif table.view == VIEW_PARTY:
+            known = sum(row.stats.games for row in table.rows if row.key is not None)
+            text += f"。人数が分かるのは、成績がある試合 {known} 件です"
         return text
+
+    def _describeCounts(self, table: CountTable) -> str | None:
+        if table.games == 0:
+            return None
+        return (
+            f"対象: 自分の成績がある試合 {table.games} 件(Cobalt は数えません)。"
+            f"敵にいた試合は、そのうち参加者を取得済みの {table.participant_games} 件で数えます"
+        )
