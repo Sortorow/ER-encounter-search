@@ -24,4 +24,5 @@
 ## 仕様の参照先
 
 - docs/PLAN.md(実装プラン。実現可能性の調査MDと食い違う場合はこちらを正とする)
+- docs/PLAN_STATS.md(試合の履歴と成績の機能の実装プラン。この機能については、PLAN.md と食い違う場合はこちらを正とする)
 - 公式 API リファレンス: https://developer.eternalreturn.io/static/media/OpenAPI_EN_20261119.html
