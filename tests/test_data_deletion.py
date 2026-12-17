@@ -141,7 +141,9 @@ def testDeleteOlderThanDaysRemovesGamesAndTheirEncounters(conn):
 
 def testDeleteAllKeepsCharacterNamesAndLastSync(conn):
     with db.transaction(conn):
-        repo.replaceCharacterNames(conn, {1: "ジャッキー"}, "https://cdn.example.invalid/v1.txt")
+        repo.replaceGameNames(
+            conn, {repo.KIND_CHARACTER: {1: "ジャッキー"}}, "https://cdn.example.invalid/v1.txt"
+        )
         repo.setMeta(conn, repo.META_LAST_SYNC_AT, "2026-12-15T11:00:00+09:00")
         repo.setMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE, "1")
 

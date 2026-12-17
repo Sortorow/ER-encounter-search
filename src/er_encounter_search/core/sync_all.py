@@ -1,6 +1,6 @@
 """方式A の同期の手順(CLI の sync と GUI で共通)。docs/PLAN.md 4.2節。
 
-1. キャラクター名の確認
+1. 名前(キャラクター、アイテムなど)の確認
    名前は表示のためだけに使うので、取得に失敗しても警告して続ける。
    ただし、認証エラーとレート制限は、このあとの手順も失敗するので止める。
 2. 自分の試合一覧の同期(full で、全体を読み直すか、差分だけを読むかを選ぶ。my_games_sync.py)
@@ -8,12 +8,12 @@
    - 差分: 画面の「最新の情報を取得」、CLI の update。削除した範囲の試合は取り直さない
 3. 試合詳細の取得
 
-キャラクター名を最初にするのは、時間のかかる試合詳細の取得を途中で中断しても、
+名前を最初にするのは、時間のかかる試合詳細の取得を途中で中断しても、
 名前は取得済みにしておくため(通信はふだん1回で、すぐ終わる)。
 
 進捗は on_event に、次の型の値で通知する。
 - SyncStepStarted: 各手順の開始
-- CharacterNamesOutcome: 手順1の結果
+- GameNamesOutcome: 手順1の結果
 - MyGamesProgress、MyGamesSyncResult: 手順2の進捗と結果
 - EncounterProgress、EncounterSyncResult: 手順3の進捗と結果
 """
@@ -28,16 +28,18 @@ import requests
 from er_encounter_search.api.client import ErApiClient
 from er_encounter_search.api.errors import ApiAuthError, ApiError, ApiRateLimitError
 from er_encounter_search.config import ApiKeyNotFoundError, ConfigError
-from er_encounter_search.core.character_names import (
-    NAMES_UPDATED,
-    CharacterNamesError,
-    DownloadSession,
-    refreshCharacterNames,
-)
 from er_encounter_search.core.encounter_sync import (
     EncounterProgress,
     EncounterSyncResult,
     syncEncounters,
+)
+from er_encounter_search.core.game_names import (
+    NAMES_UPDATED,
+    DownloadSession,
+    GameNamesError,
+    countSavedNames,
+    describeCounts,
+    refreshGameNames,
 )
 from er_encounter_search.core.my_games_sync import (
     MyGamesProgress,
@@ -49,7 +51,7 @@ from er_encounter_search.store import repo
 from er_encounter_search.store.sync_lock import SyncLockedError
 
 STEP_COUNT = 3
-STEP_CHARACTER_NAMES = 1
+STEP_GAME_NAMES = 1
 STEP_MY_GAMES = 2
 STEP_ENCOUNTERS = 3
 
@@ -69,30 +71,47 @@ class SyncStepStarted:
 
 
 @dataclass(frozen=True)
-class CharacterNamesOutcome:
+class GameNamesOutcome:
     """手順1の結果。取得に失敗したときは error に理由が入る。"""
 
     status: str | None  # NAMES_UPDATED か NAMES_UNCHANGED。失敗したときは None
-    count: int  # 使える名前の件数(失敗したときは保存済みの件数)
+    counts: dict[str, int]  # 種類ごとの、使える名前の件数(失敗したときは保存済みの件数)
     error: str | None = None
+    # 戦術スキルの名前だけを更新できなかったときの理由(ほかの名前は更新できている)
+    tactical_error: str | None = None
 
     @property
     def ok(self) -> bool:
+        """名前の手順が失敗しなかったか(戦術スキルだけの失敗は含まない)。"""
         return self.error is None
+
+    @property
+    def has_warning(self) -> bool:
+        """利用者に知らせることがあるか(名前の手順の失敗か、戦術スキルだけの失敗)。"""
+        return self.error is not None or self.tactical_error is not None
 
     def describe(self) -> str:
         if self.error is None:
             label = "更新しました" if self.status == NAMES_UPDATED else "変更なし"
-            return f"キャラクター名: {label}({self.count} 件)"
-        fallback = "保存済みの名前を使います" if self.count > 0 else "検索では番号で表示します"
-        return f"キャラクター名を取得できませんでした({self.error})。{fallback}"
+            text = f"名前: {label}({describeCounts(self.counts)})"
+            if self.tactical_error is not None:
+                text += (
+                    f"。戦術スキルの名前は更新できませんでした({self.tactical_error})。"
+                    "次の同期で取り直します"
+                )
+            return text
+        if self.counts.get(repo.KIND_CHARACTER, 0) > 0:
+            fallback = "保存済みの名前を使います"
+        else:
+            fallback = "検索では番号で表示します"
+        return f"名前(キャラクター、アイテムなど)を取得できませんでした({self.error})。{fallback}"
 
 
 @dataclass(frozen=True)
 class SyncAllResult:
     """同期全体の結果。キャンセルで手前の手順で止まったときは、その先の結果は None。"""
 
-    names: CharacterNamesOutcome | None
+    names: GameNamesOutcome | None
     my_games: MyGamesSyncResult | None
     encounters: EncounterSyncResult | None
     cancelled: bool
@@ -100,7 +119,7 @@ class SyncAllResult:
 
 type SyncEvent = (
     SyncStepStarted
-    | CharacterNamesOutcome
+    | GameNamesOutcome
     | MyGamesProgress
     | MyGamesSyncResult
     | EncounterProgress
@@ -108,24 +127,24 @@ type SyncEvent = (
 )
 
 
-def refreshCharacterNamesSafely(
+def refreshGameNamesSafely(
     client: ErApiClient,
     conn: sqlite3.Connection,
     *,
     session_factory: Callable[[], AbstractContextManager[DownloadSession]],
-) -> CharacterNamesOutcome:
-    """キャラクター名を取り直す。失敗しても例外にせず、理由を結果に入れて返す。
+) -> GameNamesOutcome:
+    """名前を取り直す。失敗しても例外にせず、理由を結果に入れて返す。
 
     ただし、認証エラーとレート制限は、このあとの同期も失敗するので、そのまま送出する。
     """
     try:
-        result = refreshCharacterNames(client, conn, session_factory=session_factory)
+        result = refreshGameNames(client, conn, session_factory=session_factory)
     # 括弧なしで複数の例外を書く形(3.14 以降。ruff format がこうする)。どちらかなら送出し直す
     except ApiAuthError, ApiRateLimitError:
         raise
-    except (ApiError, CharacterNamesError) as error:
-        return CharacterNamesOutcome(None, repo.countCharacterNames(conn), str(error))
-    return CharacterNamesOutcome(result.status, result.count)
+    except (ApiError, GameNamesError) as error:
+        return GameNamesOutcome(None, countSavedNames(conn), str(error))
+    return GameNamesOutcome(result.status, result.counts, tactical_error=result.tactical_error)
 
 
 def syncAll(
@@ -139,17 +158,17 @@ def syncAll(
     should_cancel: Callable[[], bool] = lambda: False,
     on_event: Callable[[SyncEvent], None] | None = None,
 ) -> SyncAllResult:
-    """キャラクター名の確認、自分の試合一覧の同期、試合詳細の取得を続けて行う。
+    """名前の確認、自分の試合一覧の同期、試合詳細の取得を続けて行う。
 
     full が True なら自分の試合一覧を全体で読み直し(同期)、False なら差分だけを読む
     (最新の情報を取得)。
 
     キャンセルは、手順の合間と、各手順の区切り(ページや試合の合間)で受け付ける。
-    API のエラー(キャラクター名の取得で起きた、認証エラーとレート制限以外のものを除く)と
+    API のエラー(名前の取得で起きた、認証エラーとレート制限以外のものを除く)と
     MyNicknameNotFoundError は、そのまま送出する。それまでに保存した分は残る。
     """
     modes = list(target_modes)
-    names: CharacterNamesOutcome | None = None
+    names: GameNamesOutcome | None = None
     my_games: MyGamesSyncResult | None = None
     encounters: EncounterSyncResult | None = None
 
@@ -162,8 +181,10 @@ def syncAll(
 
     if should_cancel():
         return finish(True)
-    emit(SyncStepStarted(STEP_CHARACTER_NAMES, STEP_COUNT, "キャラクター名を確認します"))
-    names = refreshCharacterNamesSafely(client, conn, session_factory=session_factory)
+    emit(
+        SyncStepStarted(STEP_GAME_NAMES, STEP_COUNT, "名前(キャラクター、アイテムなど)を確認します")
+    )
+    names = refreshGameNamesSafely(client, conn, session_factory=session_factory)
     emit(names)
 
     if should_cancel():

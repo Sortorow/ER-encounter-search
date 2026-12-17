@@ -13,8 +13,14 @@ META_MY_GAMES_BACKFILL_DONE = "my_games_backfill_done"
 # 成績を後から埋めるために、試合一覧を最後まで読み切ったか(PLAN_STATS.md 4.3節)
 META_OWN_STATS_BACKFILL_DONE = "own_stats_backfill_done"
 META_LAST_SYNC_AT = "last_sync_at"
-# キャラクター名を取り出した言語データの URL。URL に版(日時)が入っているので、変わったら取り直す
+# 名前を取り出した言語データの URL。URL に版(日時)が入っているので、変わったら取り直す
 META_L10N_PATH = "l10n_path"
+# 言語データから取り出す名前の種類の版(core/game_names.py の NAMES_VERSION)。
+# 種類を足したときは、URL が同じでも取り直す
+META_L10N_NAMES_VERSION = "l10n_names_version"
+# 戦術スキルの名前だけを更新できなかった印。次の同期で、ゲームデータの表だけを取り直す
+# (core/game_names.py、PLAN_STATS.md 4.4節)
+META_TACTICAL_NAMES_PENDING = "tactical_names_pending"
 # データを削除した範囲(この日時より前の試合は削除済み)。「最新の情報を取得」は、この範囲の試合を
 # 取り直さない。「同期」(全体)が最後まで読めたら消す(core/my_games_sync.py、core/data_deletion.py)
 META_DELETED_BEFORE = "deleted_before"
@@ -23,6 +29,14 @@ DETAIL_NONE = "none"
 DETAIL_PENDING = "pending"
 DETAIL_COMPLETE = "complete"
 DETAIL_FAILED = "failed"
+
+# 名前の辞書(game_names)の種類
+KIND_CHARACTER = "character"
+KIND_ITEM = "item"
+KIND_TRAIT = "trait"
+KIND_SKILL = "skill"
+KIND_MASTERY = "mastery"  # 熟練度(武器など)
+KIND_TACTICAL = "tactical"  # 戦術スキル(番号は tacticalSkillGroup)
 
 
 @dataclass(frozen=True)
@@ -319,24 +333,49 @@ def countEncounters(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) AS n FROM encounters").fetchone()["n"]
 
 
-def replaceCharacterNames(
-    conn: sqlite3.Connection, names: Mapping[int, str], l10n_path: str
+def replaceGameNames(
+    conn: sqlite3.Connection, names_by_kind: Mapping[str, Mapping[int, str]], l10n_path: str
 ) -> None:
-    """キャラクター名をすべて入れ替え、取り出し元の URL を記録する。
+    """名前をすべての種類で入れ替え、取り出し元の URL を記録する。
 
+    names_by_kind にない種類の名前は消える。
     トランザクションは呼び出し側で張る(名前と URL が食い違わないようにするため)。
     """
-    conn.execute("DELETE FROM character_names")
+    conn.execute("DELETE FROM game_names")
     conn.executemany(
-        "INSERT INTO character_names(character_num, name) VALUES (?, ?)", sorted(names.items())
+        "INSERT INTO game_names(kind, code, name) VALUES (?, ?, ?)",
+        [
+            (kind, code, name)
+            for kind, names in sorted(names_by_kind.items())
+            for code, name in sorted(names.items())
+        ],
     )
     setMeta(conn, META_L10N_PATH, l10n_path)
 
 
+def replaceGameNamesOfKind(conn: sqlite3.Connection, kind: str, names: Mapping[int, str]) -> None:
+    """1つの種類の名前だけを入れ替える。ほかの種類と、取り出し元の URL は変えない。"""
+    conn.execute("DELETE FROM game_names WHERE kind = ?", (kind,))
+    conn.executemany(
+        "INSERT INTO game_names(kind, code, name) VALUES (?, ?, ?)",
+        [(kind, code, name) for code, name in sorted(names.items())],
+    )
+
+
+def loadGameNames(conn: sqlite3.Connection, kind: str) -> dict[int, str]:
+    rows = conn.execute("SELECT code, name FROM game_names WHERE kind = ?", (kind,)).fetchall()
+    return {row["code"]: row["name"] for row in rows}
+
+
+def countGameNames(conn: sqlite3.Connection, kind: str) -> int:
+    return conn.execute("SELECT COUNT(*) AS n FROM game_names WHERE kind = ?", (kind,)).fetchone()[
+        "n"
+    ]
+
+
 def loadCharacterNames(conn: sqlite3.Connection) -> dict[int, str]:
-    rows = conn.execute("SELECT character_num, name FROM character_names").fetchall()
-    return {row["character_num"]: row["name"] for row in rows}
+    return loadGameNames(conn, KIND_CHARACTER)
 
 
 def countCharacterNames(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT COUNT(*) AS n FROM character_names").fetchone()["n"]
+    return countGameNames(conn, KIND_CHARACTER)

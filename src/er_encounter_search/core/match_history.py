@@ -98,7 +98,8 @@ def listMyGames(
     rows = conn.execute(
         f"""
         SELECT {_GAME_COLUMNS}
-        FROM my_games g LEFT JOIN character_names cn ON cn.character_num = g.my_character_num
+        FROM my_games g
+          LEFT JOIN game_names cn ON cn.kind = 'character' AND cn.code = g.my_character_num
         {where}
         ORDER BY unixepoch(g.start_dtm) DESC, g.game_id DESC
         """,
@@ -112,7 +113,8 @@ def findMyGame(conn: sqlite3.Connection, game_id: int) -> GameListItem | None:
     row = conn.execute(
         f"""
         SELECT {_GAME_COLUMNS}
-        FROM my_games g LEFT JOIN character_names cn ON cn.character_num = g.my_character_num
+        FROM my_games g
+          LEFT JOIN game_names cn ON cn.kind = 'character' AND cn.code = g.my_character_num
         WHERE g.game_id = ?
         """,
         (game_id,),
@@ -178,7 +180,8 @@ def listParticipants(conn: sqlite3.Connection, game_id: int) -> list[Participant
         """
         SELECT g.my_nickname, g.my_team_number, g.my_character_num, g.my_game_rank,
                cn.name AS character_name
-        FROM my_games g LEFT JOIN character_names cn ON cn.character_num = g.my_character_num
+        FROM my_games g
+          LEFT JOIN game_names cn ON cn.kind = 'character' AND cn.code = g.my_character_num
         WHERE g.game_id = ?
         """,
         (game_id,),
@@ -202,7 +205,8 @@ def listParticipants(conn: sqlite3.Connection, game_id: int) -> list[Participant
         SELECT e.relation, e.nickname, e.character_num, cn.name AS character_name, e.game_rank,
                e.pre_made, e.team_number,
                COALESCE(e.ml_bot, 0) != 0 OR COALESCE(e.is_ml_bot, 0) != 0 AS is_bot
-        FROM encounters e LEFT JOIN character_names cn ON cn.character_num = e.character_num
+        FROM encounters e
+          LEFT JOIN game_names cn ON cn.kind = 'character' AND cn.code = e.character_num
         WHERE e.game_id = ?
         """,
         (game_id,),

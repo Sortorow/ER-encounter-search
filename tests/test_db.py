@@ -122,16 +122,34 @@ def makeEncounter(game_id: int, nickname: str, relation: str = "enemy") -> repo.
     )
 
 
+def downgradeTo(conn, version: int) -> None:
+    """古いバージョンの DB を模す。後のバージョンで足した表を消し、消した表を戻す。
+
+    character_names はバージョン3で足し、バージョン5で game_names に移して消した。
+    """
+    conn.execute("DROP TABLE game_names")
+    if version >= 3:
+        conn.execute(
+            "CREATE TABLE character_names (character_num INTEGER PRIMARY KEY, name TEXT NOT NULL)"
+        )
+    if version < 4:
+        conn.execute("DROP TABLE my_game_stats")
+    if version < 2:
+        conn.execute("DROP TABLE encounters")
+    repo.setMeta(conn, "schema_version", str(version))
+
+
+def tableNames(conn) -> set[str]:
+    rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    return {row["name"] for row in rows}
+
+
 def testMigrationFromVersion1AddsEncounters(tmp_path):
     path = tmp_path / "test.db"
     conn = db.openDb(path)
     with db.transaction(conn):
         repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
-    # バージョン1の DB を模す(encounters、character_names、my_game_stats がない状態)
-    conn.execute("DROP TABLE my_game_stats")
-    conn.execute("DROP TABLE encounters")
-    conn.execute("DROP TABLE character_names")
-    repo.setMeta(conn, "schema_version", "1")
+    downgradeTo(conn, 1)
     conn.close()
 
     conn = db.openDb(path)
@@ -140,6 +158,7 @@ def testMigrationFromVersion1AddsEncounters(tmp_path):
         assert repo.countMyGames(conn) == 1  # 既存のデータは残る
         assert repo.countEncounters(conn) == 0
         assert repo.countCharacterNames(conn) == 0
+        assert "character_names" not in tableNames(conn)
     finally:
         conn.close()
 
@@ -150,10 +169,7 @@ def testMigrationFromVersion2AddsCharacterNames(tmp_path):
     with db.transaction(conn):
         repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
         repo.replaceEncounters(conn, 1, [makeEncounter(1, "Other")])
-    # バージョン2の DB を模す(character_names と my_game_stats がない状態)
-    conn.execute("DROP TABLE my_game_stats")
-    conn.execute("DROP TABLE character_names")
-    repo.setMeta(conn, "schema_version", "2")
+    downgradeTo(conn, 2)
     conn.close()
 
     conn = db.openDb(path)
@@ -172,14 +188,12 @@ def testMigrationFromVersion3AddsMyGameStats(tmp_path):
         repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
         repo.replaceEncounters(conn, 1, [makeEncounter(1, "Other")])
         repo.setMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE, "1")
-    # バージョン3の DB を模す(my_game_stats がない状態)
-    conn.execute("DROP TABLE my_game_stats")
-    repo.setMeta(conn, "schema_version", "3")
+    downgradeTo(conn, 3)
     conn.close()
 
     conn = db.openDb(path)
     try:
-        assert repo.getMeta(conn, "schema_version") == "4"
+        assert repo.getMeta(conn, "schema_version") == str(db.SCHEMA_VERSION)
         assert repo.countMyGames(conn) == 1  # 既存のデータは残る
         assert repo.countEncounters(conn) == 1
         assert repo.countMyGameStats(conn) == 0
@@ -189,15 +203,64 @@ def testMigrationFromVersion3AddsMyGameStats(tmp_path):
         conn.close()
 
 
-def testReplaceCharacterNamesReplacesAllAndRecordsUrl():
+def testMigrationFromVersion4MovesCharacterNamesToGameNames(tmp_path):
+    path = tmp_path / "test.db"
+    conn = db.openDb(path)
+    game = replace(makeRow(1, "2026-12-10T21:00:00+09:00"), own_stats={"playerKill": 3})
+    with db.transaction(conn):
+        repo.insertMyGames(conn, [game], "x")
+        repo.insertMyGameStats(conn, [game], "x")
+        repo.setMeta(conn, repo.META_L10N_PATH, "https://a.invalid/1.txt")
+    downgradeTo(conn, 4)
+    conn.executemany(
+        "INSERT INTO character_names(character_num, name) VALUES (?, ?)",
+        [(1, "キャラA"), (2, "キャラB")],
+    )
+    conn.close()
+
+    conn = db.openDb(path)
+    try:
+        assert repo.getMeta(conn, "schema_version") == "5"
+        assert repo.loadCharacterNames(conn) == {1: "キャラA", 2: "キャラB"}
+        assert repo.countGameNames(conn, repo.KIND_ITEM) == 0
+        assert "character_names" not in tableNames(conn)
+        assert repo.loadMyGameStats(conn, 1) == {"playerKill": 3}  # 既存のデータは残る
+        # 取り出す名前の種類の版は、まだ記録されていない(次の同期で、名前を取り直す)
+        assert repo.getMeta(conn, repo.META_L10N_NAMES_VERSION) is None
+    finally:
+        conn.close()
+
+
+def testReplaceGameNamesReplacesAllKindsAndRecordsUrl():
     conn = db.openDb(":memory:")
     with db.transaction(conn):
-        repo.replaceCharacterNames(conn, {1: "ジャッキー", 2: "アヤ"}, "https://a.invalid/1.txt")
+        repo.replaceGameNames(
+            conn,
+            {repo.KIND_CHARACTER: {1: "キャラA", 2: "キャラB"}, repo.KIND_ITEM: {101: "道具A"}},
+            "https://a.invalid/1.txt",
+        )
     with db.transaction(conn):
-        repo.replaceCharacterNames(conn, {2: "アヤ", 3: "フィオラ"}, "https://a.invalid/2.txt")
-    assert repo.loadCharacterNames(conn) == {2: "アヤ", 3: "フィオラ"}
+        repo.replaceGameNames(
+            conn,
+            {repo.KIND_CHARACTER: {2: "キャラB", 3: "キャラC"}, repo.KIND_TRAIT: {7: "特性A"}},
+            "https://a.invalid/2.txt",
+        )
+    assert repo.loadCharacterNames(conn) == {2: "キャラB", 3: "キャラC"}
     assert repo.countCharacterNames(conn) == 2
+    # 渡さなかった種類の名前は消える
+    assert repo.loadGameNames(conn, repo.KIND_ITEM) == {}
+    assert repo.loadGameNames(conn, repo.KIND_TRAIT) == {7: "特性A"}
     assert repo.getMeta(conn, repo.META_L10N_PATH) == "https://a.invalid/2.txt"
+
+
+def testSameCodeCanHaveNamesOfDifferentKinds():
+    conn = db.openDb(":memory:")
+    with db.transaction(conn):
+        repo.replaceGameNames(
+            conn, {repo.KIND_CHARACTER: {6: "キャラA"}, repo.KIND_ITEM: {6: "道具A"}}, "u"
+        )
+    assert repo.loadCharacterNames(conn) == {6: "キャラA"}
+    assert repo.loadGameNames(conn, repo.KIND_ITEM) == {6: "道具A"}
 
 
 def testDeletingMyGameCascadesToEncounters():

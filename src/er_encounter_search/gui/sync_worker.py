@@ -22,7 +22,7 @@ from pathlib import Path
 from er_encounter_search.api.client import ErApiClient
 from er_encounter_search.api.errors import ApiError
 from er_encounter_search.config import ApiKeyNotFoundError, ConfigError
-from er_encounter_search.core.character_names import DownloadSession
+from er_encounter_search.core.game_names import DownloadSession
 from er_encounter_search.core.my_games_sync import MyNicknameNotFoundError
 from er_encounter_search.core.sync_all import (
     SyncAllResult,

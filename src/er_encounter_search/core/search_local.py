@@ -100,7 +100,7 @@ def listEncounters(
                e.game_rank, e.pre_made, g.my_character_num, g.my_game_rank,
                cn.name AS character_name
         FROM encounters e JOIN my_games g USING (game_id)
-             LEFT JOIN character_names cn ON cn.character_num = e.character_num
+             LEFT JOIN game_names cn ON cn.kind = 'character' AND cn.code = e.character_num
         WHERE e.nickname = :nickname
           AND {BOT_FILTER}
         ORDER BY unixepoch(g.start_dtm) DESC, g.game_id DESC

@@ -201,7 +201,9 @@ def testListEncountersAddsCharacterNameWhenKnown(conn):
     ]
 
     with db.transaction(conn):
-        repo.replaceCharacterNames(conn, {19: "エマ", 88: "ビヒョン"}, "https://a.invalid/1.txt")
+        repo.replaceGameNames(
+            conn, {repo.KIND_CHARACTER: {19: "エマ", 88: "ビヒョン"}}, "https://a.invalid/1.txt"
+        )
     details = listEncounters(conn, "Player01", exclude_bots=True)
     # 名前がない番号(新しいキャラクターなど)は None のまま。行は減らない
     assert [(d.character_num, d.character_name) for d in details] == [

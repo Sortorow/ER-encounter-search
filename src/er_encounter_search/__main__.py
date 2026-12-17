@@ -3,7 +3,7 @@
 コマンド:
   config          設定の表示と変更(APIキーは値を表示せず、見つかった場所だけを表示する)
   sync-my-games   自分の試合一覧の新しい分だけを取得する(実際の API を呼ぶ)
-  update          方式A: 最新の情報を取得する(画面の「最新の情報を取得」)。キャラクター名の確認、
+  update          方式A: 最新の情報を取得する(画面の「最新の情報を取得」)。名前の確認、
                   自分の試合一覧の新しい分の取得、試合詳細からの参加者の保存(実際の API を呼ぶ)。
                   削除した範囲の試合は取り直さない
   sync            方式A: 同期する(画面の「同期」)。update と同じ手順で、自分の試合一覧は直近90日分を
@@ -60,7 +60,7 @@ from er_encounter_search.core.search_local import (
 )
 from er_encounter_search.core.sync_all import (
     NICKNAME_MISSING_MESSAGE,
-    CharacterNamesOutcome,
+    GameNamesOutcome,
     SyncEvent,
     SyncStepStarted,
     describeSyncError,
@@ -211,7 +211,7 @@ def runSyncMyGames(args: argparse.Namespace) -> int:
 
 
 def runSync(args: argparse.Namespace) -> int:
-    """方式A の sync(全体)と update(差分): キャラクター名の確認、自分の試合一覧の同期、
+    """方式A の sync(全体)と update(差分): 名前の確認、自分の試合一覧の同期、
     試合詳細の取得を続けて行う。args.full で、自分の試合一覧の読み方を選ぶ。
 
     手順は GUI と共通(core/sync_all.py)。ここでは進捗を端末に表示するだけ。
@@ -250,9 +250,9 @@ def makeSyncPrinter(conn: sqlite3.Connection, rate_per_sec: float) -> Callable[[
         match event:
             case SyncStepStarted():
                 print(f"[{event.index}/{event.total}] {event.title}")
-            case CharacterNamesOutcome():
+            case GameNamesOutcome():
                 # 失敗は警告として、手順の中の行と同じく字下げする
-                print(event.describe() if event.ok else f"  {event.describe()}")
+                print(f"  {event.describe()}" if event.has_warning else event.describe())
             case MyGamesProgress():
                 printMyGamesProgress(event)
             case MyGamesSyncResult():

@@ -88,7 +88,9 @@ def addSampleGames(conn) -> None:
     addGame(conn, 6, "2026-12-12T11:00:00+09:00", mode=6, my_character=10, my_rank=1)
     addGame(conn, 7, "2026-12-12T13:30:00+00:00", mode=2, my_character=12, my_rank=2)
     with db.transaction(conn):
-        repo.replaceCharacterNames(conn, {10: "ビヒョン", 20: "アヤ"}, "/l10n/x.txt")
+        repo.replaceGameNames(
+            conn, {repo.KIND_CHARACTER: {10: "ビヒョン", 20: "アヤ"}}, "/l10n/x.txt"
+        )
 
 
 def stats(games: int, ranks_sum: int, wins: int, top3: int) -> RankStats:

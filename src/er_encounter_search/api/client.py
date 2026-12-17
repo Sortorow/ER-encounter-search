@@ -209,6 +209,17 @@ class ErApiClient:
             raise ApiResponseError("data.l10Path がありません")
         return l10n_path
 
+    def getGameData(self, meta_type: str) -> list[dict[str, Any]]:
+        """ゲームデータの表(GET /v2/data/{metaType})の行を取得する。
+
+        ゲームの公開データで、自分の情報は使わない。行の形は表ごとに違うので、辞書のまま返す。
+        """
+        body = self._request("/v2/data/" + quote(meta_type, safe=""))
+        data = body.get("data")
+        if not isinstance(data, list):
+            raise ApiResponseError(f"{meta_type} の data が配列ではありません")
+        return [row for row in data if isinstance(row, dict)]
+
     def getGame(self, game_id: int) -> list[UserGameRow]:
         """試合の全参加者の行を取得する。成績は取り出さない(他人の行を含むため)。"""
         body = self._request(f"/v1/games/{int(game_id)}")

@@ -10,15 +10,15 @@ from er_encounter_search.api.errors import (
     ApiResponseError,
 )
 from er_encounter_search.config import ApiKeyNotFoundError, ConfigError
-from er_encounter_search.core.character_names import NAMES_UNCHANGED, NAMES_UPDATED
 from er_encounter_search.core.encounter_sync import EncounterProgress, EncounterSyncResult
+from er_encounter_search.core.game_names import NAMES_UNCHANGED, NAMES_UPDATED
 from er_encounter_search.core.my_games_sync import (
     MyGamesProgress,
     MyGamesSyncResult,
     MyNicknameNotFoundError,
 )
 from er_encounter_search.core.sync_all import (
-    CharacterNamesOutcome,
+    GameNamesOutcome,
     SyncStepStarted,
     describeSyncError,
     syncAll,
@@ -27,12 +27,23 @@ from er_encounter_search.store import db, repo
 from fakes import (
     FIXTURE_MY_NICKNAME,
     L10N_URL_V1,
+    SAMPLE_NAME_COUNTS_TEXT,
     TEST_API_KEY,
     FakeDownloadServer,
     loadL10nSample,
     makeClient,
     makeFixtureServer,
 )
+
+# tests/fixtures/l10n_sample.txt から取り出せる名前の件数
+SAMPLE_COUNTS = {
+    repo.KIND_CHARACTER: 11,
+    repo.KIND_ITEM: 1,
+    repo.KIND_TRAIT: 0,
+    repo.KIND_SKILL: 2,  # テスト用に足した偽の行
+    repo.KIND_MASTERY: 0,
+    repo.KIND_TACTICAL: 2,  # 偽の表と偽のスキルの名前から求めたもの
+}
 
 
 @pytest.fixture
@@ -76,7 +87,7 @@ def testRunsThreeStepsInOrder(server, conn, downloads):
     # 手順1(キャラクター名) → 手順2(一覧、2ページ) → 手順3(詳細、19件)
     assert kinds == [
         SyncStepStarted,
-        CharacterNamesOutcome,
+        GameNamesOutcome,
         SyncStepStarted,
         MyGamesProgress,
         MyGamesProgress,
@@ -90,7 +101,7 @@ def testRunsThreeStepsInOrder(server, conn, downloads):
     assert steps[2].title == "試合詳細を取得します(対象モード: [2, 3])"
 
     assert result.cancelled is False
-    assert result.names == CharacterNamesOutcome(NAMES_UPDATED, 11)
+    assert result.names == GameNamesOutcome(NAMES_UPDATED, SAMPLE_COUNTS)
     assert len(result.my_games.new_game_ids) == 20
     assert (result.encounters.completed, result.encounters.failed) == (2, 17)
     assert repo.countEncounters(conn) == 43
@@ -121,8 +132,8 @@ def testFullChoosesHowToReadMyGames(server, conn, downloads, full, title, pages)
 def testSecondSyncDoesNotDownloadNamesAgain(server, conn, downloads):
     runSync(server, conn, downloads)
     result, _ = runSync(server, conn, downloads)
-    assert result.names == CharacterNamesOutcome(NAMES_UNCHANGED, 11)
-    assert result.names.describe() == "キャラクター名: 変更なし(11 件)"
+    assert result.names == GameNamesOutcome(NAMES_UNCHANGED, SAMPLE_COUNTS)
+    assert result.names.describe() == (f"名前: 変更なし({SAMPLE_NAME_COUNTS_TEXT})")
     assert len(downloads.calls) == 1
 
 
@@ -131,7 +142,7 @@ def testCharacterNamesFailureWarnsAndContinues(server, conn, downloads):
     result, _ = runSync(server, conn, downloads)
 
     assert result.names.ok is False
-    assert result.names.count == 0
+    assert result.names.counts[repo.KIND_CHARACTER] == 0
     assert "HTTP 404" in result.names.error
     assert result.names.describe().endswith("検索では番号で表示します")
     # 名前がなくても、参加者は保存する
@@ -143,8 +154,32 @@ def testCharacterNamesFailureKeepsSavedNames(server, conn, downloads):
     runSync(server, conn, downloads)
     server.l10n_paths["Japanese"] = "https://cdn.example.invalid/l10n/new.txt"  # 404
     result, _ = runSync(server, conn, downloads)
-    assert result.names.count == 11
+    assert result.names.counts == SAMPLE_COUNTS
     assert result.names.describe().endswith("保存済みの名前を使います")
+
+
+def testTacticalNamesFailureWarnsButKeepsOtherNames(server, conn, downloads):
+    server.game_data.clear()  # 戦術スキルの表がない
+    result, _ = runSync(server, conn, downloads)
+
+    # 名前の手順は失敗ではない(ほかの名前は更新した)が、知らせることがある
+    assert result.names.ok is True
+    assert result.names.has_warning is True
+    assert result.names.status == NAMES_UPDATED
+    assert result.names.describe() == (
+        "名前: 更新しました(キャラ 11 件、アイテム 1 件、特性 0 件、スキル 2 件、熟練度 0 件、"
+        f"戦術スキル 0 件)。戦術スキルの名前は更新できませんでした({result.names.tactical_error})。"
+        "次の同期で取り直します"
+    )
+    assert repo.countCharacterNames(conn) == 11
+    assert result.encounters.completed == 2
+
+    # 次の同期では表だけを取り直す(言語データはダウンロードし直さない)
+    server.game_data.update(makeFixtureServer().game_data)
+    result, _ = runSync(server, conn, downloads)
+    assert result.names == GameNamesOutcome(NAMES_UPDATED, SAMPLE_COUNTS)
+    assert result.names.has_warning is False
+    assert len(downloads.calls) == 1
 
 
 def testAuthErrorAtCharacterNamesStops(server, conn, downloads):

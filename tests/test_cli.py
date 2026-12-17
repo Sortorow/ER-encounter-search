@@ -12,6 +12,7 @@ from er_encounter_search.store.sync_lock import SYNC_LOCKED_MESSAGE, acquireSync
 from er_encounter_search.time_util import nowDatetime
 from fakes import (
     L10N_URL_V1,
+    SAMPLE_NAME_COUNTS_TEXT,
     FakeDownloadServer,
     FakeErServer,
     loadFixture,
@@ -142,9 +143,9 @@ def testSyncStoresEncounters(fake_server, capsys):
     output = capsys.readouterr().out
     assert SECRET not in output
     assert fake_server.received_keys == [SECRET]
-    # 最初にキャラクター名を取得する(API 1回とダウンロード1回)
-    assert "[1/3] キャラクター名を確認します" in output
-    assert "キャラクター名: 更新しました(11 件)" in output
+    # 最初に名前を取得する(API 1回とダウンロード1回)
+    assert "[1/3] 名前(キャラクター、アイテムなど)を確認します" in output
+    assert f"名前: 更新しました({SAMPLE_NAME_COUNTS_TEXT})" in output
     assert fake_server.countRequests("/v1/l10n/") == 1
     assert len(fake_server.downloads.calls) == 1
     assert SECRET not in repr(fake_server.downloads.calls)
@@ -181,7 +182,7 @@ def testUpdateAfterSyncFetchesNothingNew(fake_server, capsys):
     assert fake_server.countRequests("/v1/games/") == 0
     assert fake_server.countRequests("/v1/user/games/uid/") == 1
     # 言語データの URL が同じなので、ダウンロードし直さない
-    assert "キャラクター名: 変更なし(11 件)" in output
+    assert f"名前: 変更なし({SAMPLE_NAME_COUNTS_TEXT})" in output
     assert fake_server.countRequests("/v1/l10n/") == 1
     assert len(fake_server.downloads.calls) == 1
 
@@ -208,7 +209,7 @@ def testSyncContinuesWhenCharacterNamesFail(fake_server, capsys):
     fake_server.downloads.files.clear()  # ダウンロード先が 404 を返す
     assert cli.main(["sync"]) == cli.EXIT_OK
     output = capsys.readouterr().out
-    assert "キャラクター名を取得できませんでした" in output
+    assert "名前(キャラクター、アイテムなど)を取得できませんでした" in output
     assert "検索では番号で表示します" in output
     # 名前がなくても、参加者は保存する
     assert "延べ 43 人" in output
@@ -245,9 +246,9 @@ def testSyncInterruptedByCtrlCResumesNextTime(fake_server, capsys):
     def interrupt():
         raise KeyboardInterrupt
 
-    # 1回目: 言語データの URL、2回目: ニックネーム、3回目: 一覧、4回目: Rank の詳細、
-    # 5回目: Normal の詳細で Ctrl+C
-    fake_server.overrides[5] = interrupt
+    # 1回目: 言語データの URL、2〜3回目: 戦術スキルの表、4回目: ニックネーム、5回目: 一覧、
+    # 6回目: Rank の詳細、7回目: Normal の詳細で Ctrl+C
+    fake_server.overrides[7] = interrupt
     assert cli.main(["sync"]) == cli.EXIT_INTERRUPTED
     assert "続きから" in capsys.readouterr().out
 

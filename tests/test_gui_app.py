@@ -35,6 +35,7 @@ from fakes import (
     FIXTURE_MY_NICKNAME,
     FIXTURE_RANK_GAME_ID,
     L10N_URL_V1,
+    SAMPLE_NAME_COUNTS_TEXT,
     FakeDownloadServer,
     HookedTransport,
     loadL10nSample,
@@ -240,6 +241,8 @@ def testSyncThenSearchShowsGamesWithCharacterNames(configured, tk_root):
     assert status.startswith("同期が終わりました")
     assert "自分の試合: 新規 20 件" in status
     assert "試合詳細: 確定 2 件、保留 0 件、失敗 17 件" in status
+    # 名前を取り直したときは、種類ごとの件数を出す
+    assert f"名前: 更新しました({SAMPLE_NAME_COUNTS_TEXT})" in status
     assert app.last_sync_var.get().endswith("(2時間前)")
     assert app.search_tab.names_hint_var.get() == ""
     assert str(app.sync_button["state"]) == "normal"
@@ -536,7 +539,7 @@ def testCharacterNamesFailureIsShownAfterSync(configured, tk_root):
     harness.syncToEnd()
     status = harness.app.status_var.get()
     assert status.startswith("同期が終わりました")
-    assert "キャラクター名を取得できませんでした" in status
+    assert "名前(キャラクター、アイテムなど)を取得できませんでした" in status
     assert harness.app.search_tab.names_hint_var.get() == NAMES_MISSING_MESSAGE
 
     # 名前がないキャラクターは、番号で表示する
@@ -892,3 +895,31 @@ def testMyGamesProgressShowsFilledStats(configured, tk_root):
     assert app.status_var.get() == (
         "[2/3] 自分の試合一覧: 2 ページ目まで読みました(新規 1 件、成績を埋めた試合 19 件)"
     )
+
+
+def testUnchangedNamesAreNotReported(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    app = harness.app
+    harness.syncToEnd()
+    harness.syncToEnd()
+    # 2回目は言語データの URL が同じなので、名前は変わらない。そのときは何も出さない
+    assert "名前" not in app.status_var.get()
+
+
+def testTacticalNamesFailureIsReportedUntilFixed(configured, tk_root):
+    server = makeFixtureServer()
+    server.game_data.clear()  # 戦術スキルの表がない
+    harness = Harness(tk_root, server)
+    app = harness.app
+    harness.syncToEnd()
+    assert "戦術スキルの名前は更新できませんでした" in app.status_var.get()
+    # 名前は変わらなくても、戦術スキルの取り直しに失敗したことは、毎回知らせる
+    harness.syncToEnd()
+    assert "名前: 変更なし(" in app.status_var.get()
+    assert "戦術スキルの名前は更新できませんでした" in app.status_var.get()
+    # 表が戻ると、戦術スキルの名前だけを埋め、取り直したことを知らせる
+    server.game_data.update(makeFixtureServer().game_data)
+    harness.syncToEnd()
+    assert f"名前: 更新しました({SAMPLE_NAME_COUNTS_TEXT})" in app.status_var.get()
+    harness.syncToEnd()
+    assert "名前" not in app.status_var.get()

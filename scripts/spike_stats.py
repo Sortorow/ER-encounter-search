@@ -60,9 +60,9 @@ from er_encounter_search.config import (
     loadConfig,
     resolveApiKey,
 )
-from er_encounter_search.core.character_names import (
-    CharacterNamesError,
+from er_encounter_search.core.game_names import (
     DownloadSession,
+    GameNamesError,
     downloadL10nText,
 )
 
@@ -545,7 +545,7 @@ def runSpike(
             list_rows[0] if list_rows else {},
         )
         report["l10n"].update(summarizeL10n(text, collectCodes(example_row)))
-    except (ApiError, CharacterNamesError) as error:
+    except (ApiError, GameNamesError) as error:
         report.setdefault("l10n", {})["error"] = f"{type(error).__name__}: {error}"
     return report
 

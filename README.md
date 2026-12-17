@@ -123,7 +123,7 @@ python -m venv .venv
 | 場所 | 内容 |
 | --- | --- |
 | `%APPDATA%\er_encounter_search\config.json` | 設定 |
-| `%APPDATA%\er_encounter_search\encounters.db` | 自分の試合と、その参加者、自分の成績(SQLite) |
+| `%APPDATA%\er_encounter_search\encounters.db` | 自分の試合と、その参加者、自分の成績、名前の辞書(キャラクター、アイテム、特性、スキル、熟練度、戦術スキル。ゲームの言語データとゲームデータから作る)(SQLite) |
 
 - DB には、ほかのプレイヤーのニックネームが入ります。人に渡したり、公開したりしないでください。
 - ソースから動かすときも exe のときも、同じ場所を使います。使うのをやめるときは、このフォルダを削除してください。
@@ -137,7 +137,7 @@ python -m venv .venv
 - 設計と、これまでに決めたこと: [docs/PLAN.md](docs/PLAN.md)
 - 試合の履歴と成績の機能(作っているところ)の設計: [docs/PLAN_STATS.md](docs/PLAN_STATS.md)
 - Claude Code 向けのルール: [CLAUDE.md](CLAUDE.md)
-- `scripts/spike_api.py`、`scripts/spike_l10n.py`、`scripts/spike_stats.py` は、API の確認用です。実際の API を呼び、生の応答を `samples/`(コミットしない)に保存します。
+- `scripts/spike_api.py`、`scripts/spike_l10n.py`、`scripts/spike_stats.py`、`scripts/spike_tactical.py` は、API の確認用です。実際の API を呼び、生の応答を `samples/`(コミットしない)に保存します。
 
 ## ライセンス
 

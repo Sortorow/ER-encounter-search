@@ -65,7 +65,9 @@ def makeApp(root: tk.Tk) -> EncounterApp:
 def addSampleGames(conn: sqlite3.Connection) -> None:
     """モード、期間、参加者の状態がそれぞれ違う試合を足す。"""
     with db.transaction(conn):
-        repo.replaceCharacterNames(conn, {10: "ビヒョン", 20: "アヤ", 30: "ヤン"}, "/l10n/x.txt")
+        repo.replaceGameNames(
+            conn, {repo.KIND_CHARACTER: {10: "ビヒョン", 20: "アヤ", 30: "ヤン"}}, "/l10n/x.txt"
+        )
     # 3日前の Normal。参加者を取得済み
     addGame(
         conn,

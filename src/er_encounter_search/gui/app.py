@@ -11,7 +11,7 @@
 - 取得のボタンは2つ(PLAN.md 13章「データ削除機能で決めたこと」)。
   - [最新の情報を取得]: 自分の試合一覧の新しい分だけを読む(差分)。削除した範囲は取り直さない。
   - [同期]: 自分の試合一覧を直近90日分すべて読み直す(全体)。削除した範囲も取り直す。
-  どちらも、続けてキャラクター名の確認と試合詳細の取得を行う。以下の「同期」は両方を指す。
+  どちらも、続けて名前の確認と試合詳細の取得を行う。以下の「同期」は両方を指す。
 - 同期: 別のスレッド(sync_worker.py)で行い、進捗は after() でキューを読んで表示する。
   画面のスレッドと同期のスレッドは、それぞれ自分の DB 接続を使う。WAL なので、同期中も検索できる。
 - キャンセル: 同期の区切り(ページや試合の合間)で止まる。中断しても、次の同期で続きから取得する。
@@ -51,7 +51,6 @@ from er_encounter_search.config import (
     resolveApiKey,
     resolveDbPath,
 )
-from er_encounter_search.core.character_names import DownloadSession
 from er_encounter_search.core.data_deletion import (
     DeletionRange,
     DeletionSummary,
@@ -60,13 +59,14 @@ from er_encounter_search.core.data_deletion import (
     previewDeletion,
 )
 from er_encounter_search.core.encounter_sync import EncounterProgress
+from er_encounter_search.core.game_names import NAMES_UPDATED, DownloadSession
 from er_encounter_search.core.my_games_sync import MyGamesProgress
 from er_encounter_search.core.sync_all import (
-    STEP_CHARACTER_NAMES,
     STEP_COUNT,
     STEP_ENCOUNTERS,
+    STEP_GAME_NAMES,
     STEP_MY_GAMES,
-    CharacterNamesOutcome,
+    GameNamesOutcome,
     SyncAllResult,
     SyncStepStarted,
     describeSyncError,
@@ -106,7 +106,7 @@ PROGRESS_ANIMATION_MS = 15
 STATUS_LINES = 2
 
 STEP_LABELS = {
-    STEP_CHARACTER_NAMES: "キャラクター名を確認しています",
+    STEP_GAME_NAMES: "名前(キャラクター、アイテムなど)を確認しています",
     STEP_ENCOUNTERS: "試合詳細を取得しています",
 }
 # 手順2は、押したボタンで読み方が違う({全体か: 文})
@@ -538,8 +538,10 @@ class EncounterApp:
                 else:
                     self._startIndeterminate()
                 self._showProgress(f"[{message.index}/{message.total}] {label}")
-            case CharacterNamesOutcome():
-                if not message.ok:
+            case GameNamesOutcome():
+                # 失敗したとき(戦術スキルだけの失敗を含む)と、名前を取り直したとき
+                # (ゲームの更新の後など)だけ、最後に出す
+                if message.has_warning or message.status == NAMES_UPDATED:
                     self._sync_notes.append(message.describe())
                 # 名前は手順1で保存済みなので、同期の途中でも案内を消す(検索でも名前が出る)
                 self.search_tab.refreshNamesHint()

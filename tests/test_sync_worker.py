@@ -6,7 +6,7 @@ import pytest
 
 from er_encounter_search.api.client import TransportResponse
 from er_encounter_search.core.encounter_sync import EncounterProgress, EncounterSyncResult
-from er_encounter_search.core.sync_all import CharacterNamesOutcome, SyncStepStarted
+from er_encounter_search.core.sync_all import GameNamesOutcome, SyncStepStarted
 from er_encounter_search.gui.sync_worker import (
     SyncFailed,
     SyncFinished,
@@ -73,7 +73,7 @@ def testRunsSyncInAnotherThreadAndEndsWithFinished(db_path):
     assert thread_ids and thread_ids[0] != threading.get_ident()
     # 進捗が順に届き、最後に1つだけ SyncFinished が届く
     assert isinstance(messages[0], SyncStepStarted)
-    assert isinstance(messages[1], CharacterNamesOutcome)
+    assert isinstance(messages[1], GameNamesOutcome)
     assert sum(isinstance(message, EncounterProgress) for message in messages) == 19
     assert isinstance(messages[-2], EncounterSyncResult)
     assert isinstance(messages[-1], SyncFinished)

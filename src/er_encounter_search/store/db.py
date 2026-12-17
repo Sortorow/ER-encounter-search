@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # バージョンごとのマイグレーション。キーは「そのバージョンにするための SQL」
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -72,6 +72,22 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
           fetched_at    TEXT NOT NULL
         )
         """,
+    ),
+    # 名前の辞書(PLAN_STATS.md 4.4節)。キャラクター名の表を、アイテムや特性などの名前にも広げる
+    5: (
+        """
+        CREATE TABLE game_names (
+          kind  TEXT NOT NULL,
+          code  INTEGER NOT NULL,
+          name  TEXT NOT NULL,
+          PRIMARY KEY (kind, code)
+        )
+        """,
+        """
+        INSERT INTO game_names(kind, code, name)
+        SELECT 'character', character_num, name FROM character_names
+        """,
+        "DROP TABLE character_names",
     ),
 }
 

@@ -74,7 +74,7 @@ def testListShowsMyCharacterNameWhenKnown(conn):
     addGame(conn, 1, G1_START, my_character=10)
     addGame(conn, 2, G2_START, my_character=99)
     with db.transaction(conn):
-        repo.replaceCharacterNames(conn, {10: "ビヒョン"}, "/l10n/x.txt")
+        repo.replaceGameNames(conn, {repo.KIND_CHARACTER: {10: "ビヒョン"}}, "/l10n/x.txt")
 
     games = {game.game_id: game for game in listMyGames(conn, modes=None, since=None)}
     assert games[1].my_character_name == "ビヒョン"
@@ -177,7 +177,9 @@ def testParticipantsMarkBotsEvenWhenOnlyOneFlagIsSet(conn):
 def testParticipantsShowCharacterNames(conn):
     addGame(conn, 1, my_character=10, participants=[player("P", "enemy", 1, team=2)])
     with db.transaction(conn):
-        repo.replaceCharacterNames(conn, {10: "ビヒョン", 20: "アヤ"}, "/l10n/x.txt")
+        repo.replaceGameNames(
+            conn, {repo.KIND_CHARACTER: {10: "ビヒョン", 20: "アヤ"}}, "/l10n/x.txt"
+        )
 
     names = {p.nickname: p.character_name for p in listParticipants(conn, 1)}
     assert names == {"P": "アヤ", MY_NICKNAME: "ビヒョン"}

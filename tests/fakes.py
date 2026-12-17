@@ -21,9 +21,39 @@ def loadFixture(relative_path: str) -> dict[str, Any]:
     return json.loads((FIXTURE_DIR / relative_path).read_text(encoding="utf-8"))
 
 
+# 言語データのサンプルに足す、偽のスキルの名前。戦術スキルの名前を求めるのに使う
+# (FAKE_GAME_DATA の skillCode の下3桁を 000 にした番号)
+FAKE_L10N_SKILL_NAMES = {8001000: "戦術スキルA", 8002000: "戦術スキルB"}
+# 偽のゲームデータの戦術スキルの表。列の名前と形は実物(PLAN_STATS.md 10章)に合わせ、値は偽。
+# グループ 900010 は、スキルの名前がないので名前を求められない(飛ばす)
+FAKE_GAME_DATA: dict[str, list[dict[str, Any]]] = {
+    "TacticalSkillSetGroup": [
+        {"group": 10, "modeType": "1,2,3", "startCode": 11, "active": True},
+        {"group": 20, "modeType": "1,2,3", "startCode": 21, "active": True},
+        {"group": 900010, "modeType": 4, "startCode": 900011, "active": False},
+    ],
+    "TacticalSkillSet": [
+        {"code": 11, "nextUpgradeCode": 12, "skillCode": 8001001},
+        {"code": 12, "nextUpgradeCode": 0, "skillCode": 8001002},
+        {"code": 21, "nextUpgradeCode": 0, "skillCode": "8002001, 8002011"},
+        {"code": 900011, "nextUpgradeCode": 0, "skillCode": 8900001},
+    ],
+}
+# FAKE_GAME_DATA から求まる戦術スキルの名前
+FAKE_TACTICAL_NAMES = {10: "戦術スキルA", 20: "戦術スキルB"}
+# loadL10nSample() と FAKE_GAME_DATA から取り出せる名前の件数の表示
+SAMPLE_NAME_COUNTS_TEXT = (
+    "キャラ 11 件、アイテム 1 件、特性 0 件、スキル 2 件、熟練度 0 件、戦術スキル 2 件"
+)
+
+
 def loadL10nSample() -> bytes:
-    """実際の言語データから抜き出した16行(改行は CRLF のまま)。"""
-    return (FIXTURE_DIR / "l10n_sample.txt").read_bytes()
+    """実際の言語データから抜き出した16行(改行は CRLF のまま)に、偽のスキルの名前の行を足す。"""
+    data = (FIXTURE_DIR / "l10n_sample.txt").read_bytes()
+    if not data.endswith(b"\n"):
+        data += b"\r\n"
+    lines = [f"Skill/Group/Name/{code}┃{name}" for code, name in FAKE_L10N_SKILL_NAMES.items()]
+    return data + "\r\n".join(lines).encode("utf-8") + b"\r\n"
 
 
 class FakeClock:
@@ -152,11 +182,14 @@ class FakeErServer:
         page_size: int = 10,
         game_details: dict[int, list[dict[str, Any]]] | None = None,
         l10n_paths: dict[str, str] | None = None,
+        game_data: dict[str, list[dict[str, Any]]] | None = None,
     ):
         self.games_by_nickname = games_by_nickname
         self.page_size = page_size
         self.game_details = game_details if game_details is not None else {}
         self.l10n_paths = l10n_paths if l10n_paths is not None else {"Japanese": L10N_URL_V1}
+        # ゲームデータの表(/v2/data/{表の名前})。ない表には本文の code 404 を返す
+        self.game_data = copy.deepcopy(FAKE_GAME_DATA) if game_data is None else game_data
         self.user_ids = {
             nickname: f"uid/{index}+tmp" for index, nickname in enumerate(games_by_nickname)
         }
@@ -207,6 +240,12 @@ class FakeErServer:
                 return jsonResponse(
                     {"code": 200, "message": "Success", "data": {"l10Path": l10n_path}}
                 )
+
+        data_prefix = "/v2/data/"
+        if parts.path.startswith(data_prefix):
+            rows = self.game_data.get(unquote(parts.path[len(data_prefix) :]))
+            if rows is not None:
+                return jsonResponse({"code": 200, "message": "Success", "data": rows})
 
         return jsonResponse({"code": 404, "message": "Not Found"})
 

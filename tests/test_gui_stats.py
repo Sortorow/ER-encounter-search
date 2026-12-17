@@ -65,7 +65,9 @@ def addSampleGames(conn) -> None:
     敵には、毎試合キャラ30がいる。キャラ10の #1 の試合だけ、敵にキャラ40の bot がいる。
     """
     with db.transaction(conn):
-        repo.replaceCharacterNames(conn, {10: "ビヒョン", 11: "アヤ", 30: "ヤン"}, "/l10n/x.txt")
+        repo.replaceGameNames(
+            conn, {repo.KIND_CHARACTER: {10: "ビヒョン", 11: "アヤ", 30: "ヤン"}}, "/l10n/x.txt"
+        )
     game_id = 0
     for my_character, ranks in ((10, (1, 2, 3, 4, 5, 6)), (11, (1, 8))):
         for rank in ranks:
