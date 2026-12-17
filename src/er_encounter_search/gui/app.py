@@ -3,7 +3,10 @@
 - 画面の真ん中はタブに分ける。上段(設定、取得のボタン、最終同期)と下段(進捗と状態)は、
   すべてのタブで共通。
   - プレイヤー検索(search_tab.py): 入力欄に文字を打つたびに、200ms 待ってから検索する
-    (API は呼ばない)。
+    (API は呼ばない)。試合を開くと、試合の履歴のタブに移る。
+  - 試合の履歴(history_tab.py): 自分の試合の一覧と、選んだ試合の参加者。
+  - タブの中身は、開いたときと、同期が終わったときに読み直す。開いていないタブは読まない
+    (開いたときに読むので)。
 - 取得のボタンは2つ(PLAN.md 13章「データ削除機能で決めたこと」)。
   - [最新の情報を取得]: 自分の試合一覧の新しい分だけを読む(差分)。削除した範囲は取り直さない。
   - [同期]: 自分の試合一覧を直近90日分すべて読み直す(全体)。削除した範囲も取り直す。
@@ -74,6 +77,8 @@ from er_encounter_search.display import (
     formatDuration,
     formatElapsed,
 )
+from er_encounter_search.gui.history_tab import TAB_TITLE as HISTORY_TAB_TITLE
+from er_encounter_search.gui.history_tab import HistoryTab
 from er_encounter_search.gui.search_tab import TAB_TITLE as SEARCH_TAB_TITLE
 from er_encounter_search.gui.search_tab import SearchTab
 from er_encounter_search.gui.settings_dialog import SettingsDialog
@@ -157,6 +162,8 @@ class EncounterApp:
         self._poll_after_id: str | None = None
         self._clock_after_id: str | None = None
         self.settings_dialog: SettingsDialog | None = None
+        # 最後に中身を読み直したタブ(タブを切り替えたときだけ読み直すため)
+        self._shown_tab: SearchTab | HistoryTab | None = None
 
         root.title(WINDOW_TITLE)
         # Tk の既定は端末にトレースバックを出すだけで、exe(端末なし)では何も見えない
@@ -204,9 +211,20 @@ class EncounterApp:
         self.notebook = ttk.Notebook(root)
         self.notebook.grid(row=1, column=0, sticky="nsew", padx=8)
         self.search_tab = SearchTab(
-            self.notebook, get_conn=lambda: self.conn, get_config=lambda: self.config
+            self.notebook,
+            get_conn=lambda: self.conn,
+            get_config=lambda: self.config,
+            on_open_game=self.openGameInHistory,
+        )
+        self.history_tab = HistoryTab(
+            self.notebook,
+            get_conn=lambda: self.conn,
+            get_config=lambda: self.config,
+            now=lambda: self._now(),
         )
         self.notebook.add(self.search_tab.frame, text=SEARCH_TAB_TITLE)
+        self.notebook.add(self.history_tab.frame, text=HISTORY_TAB_TITLE)
+        self.notebook.bind("<<NotebookTabChanged>>", self.onTabChanged)
 
         # 下段: 進捗バー、状態、キャンセル
         bottom = ttk.Frame(root, padding=(8, 4, 8, 8))
@@ -262,6 +280,7 @@ class EncounterApp:
         except (ConfigError, SchemaVersionError, sqlite3.Error, OSError) as error:
             self.conn = None
             self.search_tab.disable()
+            self.history_tab.disable()
             self._setSyncButtons("disabled")
             self.settings_button.configure(state="disabled")
             self._setStatus(f"起動できませんでした: {error}", error=True)
@@ -291,9 +310,43 @@ class EncounterApp:
             self.sync_warning_label.grid()
 
     def refreshAll(self) -> None:
-        """タブの中身と最終同期を、DB の今の内容で表示し直す。"""
-        self.search_tab.refresh()
+        """開いているタブの中身と最終同期を、DB の今の内容で表示し直す。
+
+        開いていないタブは、開いたときに読み直す(onTabChanged)。
+        """
+        self.refreshCurrentTab()
         self.refreshLastSync()
+
+    def _currentTab(self) -> SearchTab | HistoryTab | None:
+        selected = self.notebook.select()
+        for tab in (self.search_tab, self.history_tab):
+            if str(tab.frame) == selected:
+                return tab
+        return None
+
+    def refreshCurrentTab(self) -> None:
+        tab = self._currentTab()
+        self._shown_tab = tab
+        if tab is not None:
+            tab.refresh()
+
+    def onTabChanged(self, _event: object = None) -> None:
+        """タブを開いたときに、その中身を読み直す(開いていない間の同期や削除を反映する)。
+
+        起動したときにも最初のタブでこのイベントが来るが、そのタブは読み直したばかりなので読まない。
+        """
+        if self._currentTab() is not self._shown_tab:
+            self.refreshCurrentTab()
+
+    def openGameInHistory(self, game_id: int) -> None:
+        """プレイヤー検索のタブで選んだ試合を、試合の履歴のタブで開く。"""
+        if self.conn is None:
+            return
+        self.notebook.select(self.history_tab.frame)
+        # showGame が読み直すので、タブの切り替えのイベントでは読み直さない
+        self._shown_tab = self.history_tab
+        if not self.history_tab.showGame(game_id):
+            self._setStatus("その試合は見つかりませんでした(削除した後かもしれません)", error=True)
 
     def _tickClock(self) -> None:
         # 「○分前」を進めるため、1分ごとに表示し直す
@@ -328,8 +381,8 @@ class EncounterApp:
     def _onSettingsSaved(self, config: AppConfig) -> None:
         self.config = config
         self._setStatus("設定を保存しました")
-        # bot を除くかどうかが変わったかもしれないので、検索をやり直す
-        self.search_tab.runSearch()
+        # bot を除くかどうかや対象モードが変わったかもしれないので、開いているタブを読み直す
+        self.refreshCurrentTab()
 
     def _onSettingsClosed(self) -> None:
         self.settings_dialog = None

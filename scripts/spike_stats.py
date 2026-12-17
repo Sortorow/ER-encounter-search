@@ -5,9 +5,9 @@
 実行:
   .venv\\Scripts\\python scripts\\spike_stats.py
 
-通信は6〜8回(毎秒1回なので10秒ほど):
+通信は6〜15回(毎秒1回なので、長くても20秒ほど):
   - 自分の userId: 1回
-  - 自分の試合一覧: 1〜3ページ(Normal と Rank の行がそろうまで。最大3ページ)
+  - 自分の試合一覧: 1〜10ページ(Normal と Rank の行がそろうまで。最大10ページ)
   - ゲームデータの Season: 1回
   - 自分のランク: 1回
   - 言語データの URL: 1回と、そのダウンロード1回(APIキーは付けない)
@@ -25,6 +25,11 @@
       - killer、userNum、userId を名前に含むキーと、gameId は、値を出さない
         (gameId があれば、その試合の参加者全員を API で引けるため)。
       - それ以外の辞書と配列は、形(大きさ、キーの種類、値の型)だけを出す。
+      - killDetails と deathDetails(文字列)は、長さの代わりに、文字を伏せた形を出す
+        (string_formats)。文字の並び(英字、かな、記号など)は A 1文字に、数字は1桁ずつ 9 にする。
+        名前は長さも出ない。数字の桁数は残す(キャラの番号か、もっと長い識別子かを見分けるため)。
+        JSON として読めれば、その形と値の合計も出す(合計が playerKill、playerDeaths と同じなら、
+        回数を数えた値だと分かる)。
 """
 
 import argparse
@@ -65,7 +70,8 @@ MODE_NORMAL = 2
 MODE_RANK = 3
 # Rank は3人のチームのモード(公式リファレンスの MatchingTeamMode)
 TEAM_MODE_SQUAD = 3
-MAX_LIST_PAGES = 3
+# 1回目の実行(2026-12-17)では、3ページ(30試合)に Rank の行がなかったので増やした
+MAX_LIST_PAGES = 10
 LANGUAGE = "Japanese"
 SEPARATOR = "┃"
 # 他人の名前や識別子が入りうるキー。値は出さない
@@ -74,6 +80,12 @@ SENSITIVE_KEY_PATTERN = re.compile(r"killer|usernum|userid", re.IGNORECASE)
 # (フィクスチャでも置き換えている。tests/fixtures/README.md)
 HIDDEN_KEYS = frozenset({"gameId"})
 DIGITS_PATTERN = re.compile(r"-?[0-9]+")
+# 中身の形を確かめる文字列のキーと、比べる回数のキー(docs/PLAN_STATS.md 9章)
+FORMAT_KEYS = {"killDetails": "playerKill", "deathDetails": "playerDeaths"}
+FORMAT_EXAMPLES = 5
+# 文字を伏せるときに、そのまま残す記号(JSON などの区切りを見るため)。名前に入りうる「_」などは
+# 残さない
+STRUCTURE_CHARS = frozenset('{}[]():;,."=+-/| \t\r\n')
 # ランクの値と思われるキー(Rank の行で、全行の値を並べる)
 RANK_KEY_PATTERN = re.compile(r"mmr|gambit", re.IGNORECASE)
 # 言語データで、例の行を出すキーの先頭(大文字と小文字は区別しない)
@@ -188,11 +200,83 @@ def describeValue(key: str, value: Any) -> Any:
     """自分の行の値を、要約に出せる形にする(モジュールの説明の決まりに従う)。"""
     if key in HIDDEN_KEYS or SENSITIVE_KEY_PATTERN.search(key):
         return f"<値は出さない: {typeName(value)}>"
+    if key in FORMAT_KEYS and isinstance(value, str):
+        # 長さを出すと、伏せた形(string_formats)と合わせて、名前の長さが分かってしまう
+        return "<文字列: 形は string_formats に出す>"
     if isinstance(value, str):
         return f"<文字列: {len(value)} 文字>"
     if isNumericStructure(value):
         return value
     return describeShape(value)
+
+
+def maskText(text: str) -> str:
+    """文字を伏せて、形だけを残す。
+
+    数字は1桁ずつ 9 にする。区切りの記号(STRUCTURE_CHARS)はそのまま。それ以外の文字(英字、かな、
+    漢字、そのほかの記号)は、続いている並びごと A 1文字にする(名前の長さも出さないため)。
+    """
+    masked: list[str] = []
+    in_word = False
+    for char in text:
+        if char.isdigit():
+            masked.append("9")
+            in_word = False
+        elif char in STRUCTURE_CHARS:
+            masked.append(char)
+            in_word = False
+        elif not in_word:
+            masked.append("A")
+            in_word = True
+    return "".join(masked)
+
+
+def isCount(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def describeStringFormat(text: str) -> dict[str, Any]:
+    """文字列の形: 文字を伏せたものと、JSON として読めればその形と値の合計。
+
+    長さは出さない。伏せた形と合わせると、中の名前の長さが分かってしまうため。
+    """
+    result: dict[str, Any] = {"masked": maskText(text)}
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        result["json"] = False
+        return result
+    result["json"] = True
+    result["parsed_shape"] = describeShape(parsed)
+    if isinstance(parsed, dict) and parsed and all(isCount(item) for item in parsed.values()):
+        result["value_sum"] = sum(parsed.values())
+    return result
+
+
+def summarizeStringFormats(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """killDetails と deathDetails の形を、空でない行から FORMAT_EXAMPLES 件ずつ出す。"""
+    formats: dict[str, Any] = {}
+    for key, count_key in FORMAT_KEYS.items():
+        examples: list[dict[str, Any]] = []
+        empty_rows = 0
+        for row in rows:
+            value = row.get(key)
+            if not isinstance(value, str):
+                continue
+            if not value:
+                empty_rows += 1
+                continue
+            if len(examples) < FORMAT_EXAMPLES:
+                count = row.get(count_key)
+                examples.append(
+                    {
+                        "mode": row.get("matchingMode"),
+                        count_key: count if isCount(count) else None,
+                        **describeStringFormat(value),
+                    }
+                )
+        formats[key] = {"empty_rows": empty_rows, "examples": examples}
+    return formats
 
 
 # ---- 自分の試合一覧 ----
@@ -234,6 +318,7 @@ def summarizeOwnRows(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "types": {key: sorted(names) for key, names in sorted(types.items())},
         "string_keys": sorted(key for key, names in types.items() if "str" in names),
         "example_rows": examples,
+        "string_formats": summarizeStringFormats(rows),
         # Rank の全行の、ランクの値(RP の計算のしかたを確かめるため)
         "rank_rows": [
             {
@@ -389,9 +474,10 @@ def runSpike(
     if user_id is None:
         raise SystemExit(f"自分のニックネーム {my_nickname!r} が見つかりません")
 
-    # 自分の試合一覧: Normal と Rank の行がそろうまで(最大3ページ)
+    # 自分の試合一覧: Normal と Rank の行がそろうまで(最大 MAX_LIST_PAGES ページ)
     list_rows: list[dict[str, Any]] = []
     pages_read = 0
+    stopped_because = "一覧の最後まで読みました"
     recorder.label = "user_games"
     try:
         for _page in client.iterUserGames(user_id):
@@ -400,9 +486,17 @@ def runSpike(
                 row for row in recorder.lastBody().get("userGames", []) if isinstance(row, dict)
             )
             modes = {row.get("matchingMode") for row in list_rows}
-            if {MODE_NORMAL, MODE_RANK} <= modes or pages_read >= MAX_LIST_PAGES:
+            if {MODE_NORMAL, MODE_RANK} <= modes:
+                stopped_because = "Normal と Rank の行がそろいました"
                 break
-        report["list"] = {"pages_read": pages_read, **summarizeOwnRows(list_rows)}
+            if pages_read >= MAX_LIST_PAGES:
+                stopped_because = f"{MAX_LIST_PAGES} ページ読みました(上限)"
+                break
+        report["list"] = {
+            "pages_read": pages_read,
+            "stopped_because": stopped_because,
+            **summarizeOwnRows(list_rows),
+        }
     except ApiError as error:
         report["list"] = {"error": f"{type(error).__name__}: {error}", "pages_read": pages_read}
 

@@ -61,8 +61,10 @@ def makeOwnRow(game_id: int, mode: int, **overrides):
         # 他人の名前や識別子が入りうる、古いフィールド
         "killer": OTHER_NAME,
         "killerUserNum": 555001,
-        "killDetails": {OTHER_NAME: 1},
-        "deathDetails": {"5": 1},
+        # 実データでは文字列(2026-12-17 の確認)。中に名前が入る場合も試す
+        "killDetails": f'{{"{OTHER_NAME}":1,"12":3}}',
+        "deathDetails": '{"5":1}',
+        "playerDeaths": 1,
         "language": "Japanese",
     }
     fields.update(overrides)
@@ -103,6 +105,71 @@ def testDescribeValueShowsNumbersAndNumericStructures():
     }
 
 
+# ---- 文字列の形 ----
+
+
+def testMaskTextKeepsStructureAndDigitCountsOnly():
+    assert spike_stats.maskText('{"12":3,"5":1}') == '{"99":9,"9":9}'
+    # 文字の並びは、長さに関係なく A 1文字。区切りではない記号(_ ★ など)も並びに含める
+    assert spike_stats.maskText(f'{{"{OTHER_NAME}":1}}') == '{"A":9}'
+    assert spike_stats.maskText("ﾌﾟﾚｲﾔｰ★_x, Jackie") == "A, A"
+    assert spike_stats.maskText("Player09") == "A99"
+    assert spike_stats.maskText("") == ""
+
+
+def testDescribeStringFormatReadsJsonWithoutValues():
+    text = f'{{"{OTHER_NAME}":1,"12":3}}'
+    assert spike_stats.describeStringFormat(text) == {
+        "masked": '{"A":9,"99":9}',
+        "json": True,
+        "parsed_shape": {
+            "type": "dict",
+            "size": 2,
+            "key_kinds": ["digits", "other"],
+            "value_types": ["int"],
+        },
+        "value_sum": 4,
+    }
+    assert spike_stats.describeStringFormat("12:3|5:1") == {
+        "masked": "99:9|9:9",
+        "json": False,
+    }
+    # 値が回数でなければ、合計は出さない
+    assert "value_sum" not in spike_stats.describeStringFormat('{"1":"x"}')
+
+
+def testSummarizeStringFormatsSkipsEmptyAndCapsExamples():
+    rows = [makeOwnRow(index, 2, deathDetails="") for index in range(1, 3)]
+    rows += [makeOwnRow(index, 3) for index in range(3, 10)]
+    formats = spike_stats.summarizeStringFormats(rows)
+
+    deaths = formats["deathDetails"]
+    assert deaths["empty_rows"] == 2
+    assert len(deaths["examples"]) == spike_stats.FORMAT_EXAMPLES
+    assert deaths["examples"][0] == {
+        "mode": 3,
+        "playerDeaths": 1,
+        "masked": '{"9":9}',
+        "json": True,
+        "parsed_shape": {
+            "type": "dict",
+            "size": 1,
+            "key_kinds": ["digits"],
+            "value_types": ["int"],
+        },
+        "value_sum": 1,
+    }
+    kills = formats["killDetails"]["examples"][0]
+    assert kills["playerKill"] == 4
+    assert kills["value_sum"] == 4
+    assert OTHER_NAME not in json.dumps(formats, ensure_ascii=False)
+
+
+def testSummarizeStringFormatsIgnoresNonStrings():
+    formats = spike_stats.summarizeStringFormats([makeOwnRow(1, 2, killDetails={"5": 1})])
+    assert formats["killDetails"] == {"empty_rows": 0, "examples": []}
+
+
 # ---- 自分の試合一覧 ----
 
 
@@ -118,10 +185,13 @@ def testSummarizeOwnRowsGivesExamplesPerModeAndRankValues():
     assert "mmrGain" in summary["keys"]["some_rows"]
     assert "killer" in summary["string_keys"]
     assert summary["types"]["traitFirstSub"] == ["list"]
+    assert summary["string_formats"]["killDetails"]["examples"][0]["masked"] == '{"A":9,"99":9}'
     rank_example = summary["example_rows"]["rank"]
     assert rank_example["playerKill"] == 4
     assert rank_example["equipment"] == {"0": 101101, "2": 202202}
     assert rank_example["killer"] == "<値は出さない: str>"
+    # 伏せた形と合わせて名前の長さが分からないように、長さも出さない
+    assert rank_example["killDetails"] == "<文字列: 形は string_formats に出す>"
     assert rank_example["gameId"] == "<値は出さない: int>"
     assert summary["rank_rows"] == [
         {
@@ -216,6 +286,7 @@ def testRunSpikeReadsUntilBothModesAndHidesOtherPlayers(tmp_path):
     report = spike_stats.runSpike(client, recorder, "MyPlayer", tmp_path, lambda: downloads)
 
     assert report["list"]["pages_read"] == 2
+    assert report["list"]["stopped_because"] == "Normal と Rank の行がそろいました"
     assert report["list"]["modes"] == {"2": 1, "3": 1}
     assert report["season"]["rows"] == [{"seasonID": 37, "isCurrent": 1, "name": "S7"}]
     assert report["rank"]["season_id_used"] == 37
@@ -260,9 +331,42 @@ def testRunSpikeContinuesWhenSeasonAndRankFail(tmp_path):
     report = spike_stats.runSpike(client, recorder, "MyPlayer", tmp_path, lambda: downloads)
 
     assert report["list"]["pages_read"] == 1
+    assert report["list"]["stopped_because"] == "一覧の最後まで読みました"
     assert report["list"]["example_rows"]["normal"] == "この範囲に、このモードの行がありません"
     assert report["season"]["error"].startswith("ApiError")
     # シーズンが取れなければ、一覧の Rank の行のシーズンでランクを取る
     assert report["rank"]["season_id_used"] == 36
     assert report["rank"]["not_found"] is True
     assert "code_lookup" in report["l10n"]
+
+
+def testRunSpikeStopsAtPageLimitWhenRankNeverAppears(tmp_path):
+    limit = spike_stats.MAX_LIST_PAGES
+    # どのページも Normal だけで、続きがある
+    pages = [
+        jsonResponse(
+            {"code": 200, "userGames": [makeOwnRow(GAME_ID_NORMAL - page, 2)], "next": page + 1}
+        )
+        for page in range(limit)
+    ]
+    responses = [
+        userResponse(),
+        *pages,
+        jsonResponse({"code": 200, "data": [{"seasonID": 37, "isCurrent": 1}]}),
+        jsonResponse({"code": 200, "userRank": {"mmr": 1}}),
+        jsonResponse({"code": 200, "data": {"l10Path": DOWNLOAD_URL}}),
+    ]
+    client, recorder = makeRecordedClient(tmp_path, responses)
+    downloads = FakeDownloadServer({DOWNLOAD_URL: L10N_TEXT.encode("utf-8")})
+
+    report = spike_stats.runSpike(client, recorder, "MyPlayer", tmp_path, lambda: downloads)
+
+    assert limit == 10
+    assert report["list"]["pages_read"] == limit
+    assert report["list"]["stopped_because"] == f"{limit} ページ読みました(上限)"
+    assert report["list"]["rank_rows"] == []
+    # 一覧は上限のページまでで、そのあとはシーズン、ランク、言語データ
+    urls = [call[0] for call in recorder.inner.calls]
+    assert sum("/v1/user/games/" in url for url in urls) == limit
+    assert len(urls) == 1 + limit + 3
+    assert recorder.inner.responses == []

@@ -2,6 +2,8 @@
 
 - 入力欄に文字を打つたびに、200ms 待ってから検索する(API は呼ばない)。
 - 左に見つかった人、右にその人と同じだった試合を出す。
+- 右の試合をダブルクリックするか Enter を押すと、「試合の履歴」のタブでその試合を開く
+  (docs/PLAN_STATS.md 3.1節)。
 """
 
 import sqlite3
@@ -50,6 +52,9 @@ EMPTY_QUERY_MESSAGE = (
     "ニックネームの一部を入力してください(全角と半角、大文字と小文字は区別しません)"
 )
 NO_SELECTION_MESSAGE = "左の一覧で人を選ぶと、その人と同じだった試合を表示します"
+OPEN_GAME_HINT = (
+    "右の試合をダブルクリック(または Enter)すると、「試合の履歴」で参加者全員を表示します"
+)
 NAMES_MISSING_MESSAGE = (
     "キャラクター名をまだ取得していないので、番号で表示しています。[同期] を押すと名前を取得します"
 )
@@ -68,9 +73,12 @@ class SearchTab:
         *,
         get_conn: Callable[[], sqlite3.Connection | None],
         get_config: Callable[[], AppConfig],
+        on_open_game: Callable[[int], None] | None = None,
     ):
         self._get_conn = get_conn
         self._get_config = get_config
+        # 試合を開く操作で呼ぶ関数(引数は game_id)。None なら何もしない
+        self._on_open_game = on_open_game
         self._search_after_id: str | None = None
         self._summaries: list[PlayerSummary] = []
         self._selected_nickname: str | None = None
@@ -82,14 +90,16 @@ class SearchTab:
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(1, weight=1)
 
-        # 上: 検索欄
+        # 上: 検索欄。右の空いたところに、試合を開く操作の案内(行を増やさないように、ここに置く)
         query_row = ttk.Frame(frame)
-        query_row.grid(row=0, column=0, sticky="w", pady=(0, 8))
+        query_row.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        query_row.columnconfigure(2, weight=1)
         ttk.Label(query_row, text="ニックネーム:").grid(row=0, column=0, padx=(0, 4))
         self.query_var = tk.StringVar()
         self.query_entry = ttk.Entry(query_row, textvariable=self.query_var, width=32)
         self.query_entry.grid(row=0, column=1)
         self.query_var.trace_add("write", self.onQueryChanged)
+        ttk.Label(query_row, text=OPEN_GAME_HINT).grid(row=0, column=2, sticky="e", padx=(12, 0))
 
         # 下: 左に見つかった人、右にその人と同じだった試合
         paned = ttk.Panedwindow(frame, orient="horizontal")
@@ -113,6 +123,8 @@ class SearchTab:
         self.detail_tree = makeTree(
             right, DETAIL_COLUMNS, row=1, stretch={name for name, *_ in DETAIL_COLUMNS}
         )
+        self.detail_tree.bind("<Double-1>", self.onDetailActivate)
+        self.detail_tree.bind("<Return>", self.onDetailActivate)
         ttk.Label(right, text="\n".join(ENCOUNTER_LEGEND_LINES), justify="left").grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(6, 0)
         )
@@ -231,9 +243,11 @@ class SearchTab:
         tree = self.detail_tree
         tree.delete(*tree.get_children())
         for detail in details:
+            # 同じ人と同じ試合は1件だけなので、game_id を行の名前にする(試合を開くときに使う)
             tree.insert(
                 "",
                 "end",
+                iid=str(detail.game_id),
                 values=(
                     formatDtm(detail.start_dtm),
                     formatMode(detail.matching_mode),
@@ -245,6 +259,25 @@ class SearchTab:
                 ),
             )
         self.detail_title_var.set(f"{nickname} と同じだった試合({len(details)} 件、新しい順)")
+
+    def onDetailActivate(self, event: tk.Event | None = None) -> str | None:
+        """右の試合をダブルクリックしたか、Enter を押したときに、その試合を開く。
+
+        見出しや空いたところをダブルクリックしたときは、何もしない(前に選んだ行を開かないように)。
+        """
+        tree = self.detail_tree
+        if event is not None and event.type == tk.EventType.ButtonPress:
+            if tree.identify_region(event.x, event.y) not in ("cell", "tree"):
+                return None
+        selection = tree.selection()
+        if not selection or self._on_open_game is None:
+            return None
+        try:
+            game_id = int(selection[0])
+        except ValueError:
+            return None
+        self._on_open_game(game_id)
+        return "break"
 
     def _clearDetails(self) -> None:
         self._selected_nickname = None

@@ -1,0 +1,242 @@
+import pytest
+
+from er_encounter_search.core.encounter_sync import DETAIL_MAX_ATTEMPTS
+from er_encounter_search.core.match_history import (
+    RELATION_SELF,
+    STATUS_COMPLETE,
+    STATUS_FAILED,
+    STATUS_NONE,
+    STATUS_NOT_TARGET,
+    STATUS_PENDING,
+    describeMissingParticipants,
+    findMyGame,
+    listMyGames,
+    listParticipants,
+    participantStatus,
+)
+from er_encounter_search.store import db, repo
+from game_data import MY_NICKNAME, addGame, player
+
+TARGET_MODES = (2, 3)
+
+# 文字列として比べると順番が逆になる日時(G2 が最も新しいが、文字列では G1 より前)
+G1_START = "2026-12-10T21:00:00+09:00"  # 12:00 UTC
+G2_START = "2026-12-10T13:00:00+00:00"  # 13:00 UTC(最も新しい)
+G3_START = "2026-12-10T08:00:00+00:00"  # 08:00 UTC(最も古い)
+
+
+@pytest.fixture
+def conn():
+    connection = db.openDb(":memory:")
+    yield connection
+    connection.close()
+
+
+def gameIds(games) -> list[int]:
+    return [game.game_id for game in games]
+
+
+# ---- 試合の一覧 ----
+
+
+def testListIsNewestFirstComparedAsTimes(conn):
+    addGame(conn, 1, G1_START)
+    addGame(conn, 2, G2_START)
+    addGame(conn, 3, G3_START)
+
+    # 文字列の順ではなく、時刻の順(G2、G1、G3)
+    assert gameIds(listMyGames(conn, modes=None, since=None)) == [2, 1, 3]
+
+
+def testListFiltersByMode(conn):
+    addGame(conn, 1, mode=2)
+    addGame(conn, 2, mode=3)
+    addGame(conn, 3, mode=6)
+
+    assert sorted(gameIds(listMyGames(conn, modes=(2, 3), since=None))) == [1, 2]
+    assert gameIds(listMyGames(conn, modes=(3,), since=None)) == [2]
+    assert gameIds(listMyGames(conn, modes=(6,), since=None)) == [3]
+    assert sorted(gameIds(listMyGames(conn, modes=None, since=None))) == [1, 2, 3]
+    assert listMyGames(conn, modes=(), since=None) == []
+
+
+def testListFiltersBySinceIncludingTheBoundary(conn):
+    addGame(conn, 1, "2026-12-01T12:00:00+09:00")
+    addGame(conn, 2, "2026-12-08T12:00:00+09:00")  # 境目と同じ時刻(03:00 UTC)
+    addGame(conn, 3, "2026-12-09T00:00:00+09:00")
+
+    # 境目は、オフセットが違っても同じ時刻なら含める
+    since = "2026-12-08T03:00:00+00:00"
+    assert gameIds(listMyGames(conn, modes=None, since=since)) == [3, 2]
+
+
+def testListShowsMyCharacterNameWhenKnown(conn):
+    addGame(conn, 1, G1_START, my_character=10)
+    addGame(conn, 2, G2_START, my_character=99)
+    with db.transaction(conn):
+        repo.replaceCharacterNames(conn, {10: "ビヒョン"}, "/l10n/x.txt")
+
+    games = {game.game_id: game for game in listMyGames(conn, modes=None, since=None)}
+    assert games[1].my_character_name == "ビヒョン"
+    # 名前を取得していない番号は None(画面では番号を出す)
+    assert games[2].my_character_name is None
+    assert games[2].my_character_num == 99
+
+
+def testFindMyGame(conn):
+    addGame(conn, 5, my_rank=2)
+
+    found = findMyGame(conn, 5)
+    assert found is not None
+    assert found.my_game_rank == 2
+    assert findMyGame(conn, 6) is None
+
+
+# ---- 参加者 ----
+
+
+def testParticipantsIncludeMeAndAreInRankOrder(conn):
+    addGame(
+        conn,
+        1,
+        my_rank=2,
+        my_team=1,
+        participants=[
+            player("Enemy1", "enemy", 1, team=3),
+            player("Ally1", "ally", 2, team=1, pre_made=2),
+            player("Enemy3", "enemy", 3, team=2),
+            player("Ally0", "ally", 2, team=1, pre_made=2),
+        ],
+    )
+
+    participants = listParticipants(conn, 1)
+    assert [(p.nickname, p.relation, p.game_rank) for p in participants] == [
+        ("Enemy1", "enemy", 1),
+        # 同じ順位(同じチーム)の中は、自分、味方の順。味方どうしは名前の順
+        (MY_NICKNAME, RELATION_SELF, 2),
+        ("Ally0", "ally", 2),
+        ("Ally1", "ally", 2),
+        ("Enemy3", "enemy", 3),
+    ]
+    me = participants[1]
+    # 自分のパーティの人数は保存していない
+    assert me.pre_made is None
+    assert not me.is_bot
+    assert participants[2].pre_made == 2
+
+
+def testParticipantsWithoutRankComeLastGroupedByTeam(conn):
+    # 24時間を過ぎて確定させた試合など、順位がない行がある場合
+    addGame(
+        conn,
+        1,
+        my_rank=None,
+        my_team=2,
+        participants=[
+            player("B-team3", "enemy", None, team=3),
+            player("A-team4", "enemy", None, team=4),
+            player("C-team3", "enemy", None, team=3),
+            player("Winner", "enemy", 1, team=1),
+            player("Mate", "ally", None, team=2),
+        ],
+    )
+
+    assert [p.nickname for p in listParticipants(conn, 1)] == [
+        "Winner",
+        MY_NICKNAME,
+        "Mate",
+        "B-team3",
+        "C-team3",
+        "A-team4",
+    ]
+
+
+def testParticipantsMarkBotsEvenWhenOnlyOneFlagIsSet(conn):
+    addGame(
+        conn,
+        1,
+        participants=[
+            player("Human", "enemy", 1, team=2),
+            player("BotA", "enemy", 3, team=3, ml_bot=True),
+            player("BotB", "enemy", 5, team=4, is_ml_bot=True),
+            player("Unknown", "enemy", 6, team=5, ml_bot=None, is_ml_bot=None),
+        ],
+    )
+
+    bots = {p.nickname: p.is_bot for p in listParticipants(conn, 1)}
+    # bot も除かずに出す(印を付ける)。値がない行は bot ではないとみなす
+    assert bots == {
+        "Human": False,
+        MY_NICKNAME: False,
+        "BotA": True,
+        "BotB": True,
+        "Unknown": False,
+    }
+
+
+def testParticipantsShowCharacterNames(conn):
+    addGame(conn, 1, my_character=10, participants=[player("P", "enemy", 1, team=2)])
+    with db.transaction(conn):
+        repo.replaceCharacterNames(conn, {10: "ビヒョン", 20: "アヤ"}, "/l10n/x.txt")
+
+    names = {p.nickname: p.character_name for p in listParticipants(conn, 1)}
+    assert names == {"P": "アヤ", MY_NICKNAME: "ビヒョン"}
+
+
+def testParticipantsOfUnknownGameAreEmpty(conn):
+    assert listParticipants(conn, 404) == []
+
+
+def testParticipantsOfGameWithoutDetailsAreOnlyMe(conn):
+    addGame(conn, 1)
+
+    assert [p.relation for p in listParticipants(conn, 1)] == [RELATION_SELF]
+
+
+# ---- 参加者の状態と、出せない理由 ----
+
+
+@pytest.mark.parametrize(
+    ("mode", "status", "failures", "expected", "reason_part"),
+    [
+        (2, repo.DETAIL_COMPLETE, 0, STATUS_COMPLETE, None),
+        (2, None, 0, STATUS_NONE, "まだ取得していません"),
+        (6, None, 0, STATUS_NOT_TARGET, "Cobalt は対象モード"),
+        (2, repo.DETAIL_PENDING, 0, STATUS_PENDING, "保留"),
+        (2, None, 1, STATUS_FAILED, "失敗しました(1 回)。次の同期で取り直します"),
+        (
+            2,
+            None,
+            DETAIL_MAX_ATTEMPTS,
+            STATUS_FAILED,
+            f"{DETAIL_MAX_ATTEMPTS} 回失敗したので、取り直すのをやめました",
+        ),
+    ],
+)
+def testStatusAndReason(conn, mode, status, failures, expected, reason_part):
+    addGame(conn, 1, mode=mode, status=status, failures=failures)
+    game = findMyGame(conn, 1)
+    assert game is not None
+
+    assert participantStatus(game, TARGET_MODES) == expected
+    reason = describeMissingParticipants(game, TARGET_MODES)
+    if reason_part is None:
+        assert reason is None
+    else:
+        assert reason is not None
+        assert reason_part in reason
+
+
+def testCompletedGameStaysCompleteAfterModeIsRemovedFromTargets(conn):
+    addGame(conn, 1, mode=2, participants=[player("P", "enemy", 1, team=2)])
+    game = findMyGame(conn, 1)
+    assert game is not None
+
+    # 対象モードから外しても、取得済みの参加者は出す
+    assert participantStatus(game, (3,)) == STATUS_COMPLETE
+    assert describeMissingParticipants(game, (3,)) is None
+    # 未取得の試合は、対象モードから外すと「対象外」になる
+    addGame(conn, 2, mode=2)
+    other = findMyGame(conn, 2)
+    assert other is not None
+    assert participantStatus(other, (3,)) == STATUS_NOT_TARGET
