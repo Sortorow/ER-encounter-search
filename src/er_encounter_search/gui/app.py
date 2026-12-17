@@ -5,6 +5,7 @@
   - プレイヤー検索(search_tab.py): 入力欄に文字を打つたびに、200ms 待ってから検索する
     (API は呼ばない)。試合を開くと、試合の履歴のタブに移る。
   - 試合の履歴(history_tab.py): 自分の試合の一覧と、選んだ試合の参加者。
+  - 成績(stats_tab.py): 切り口(キャラ、時間帯、曜日など)ごとの、自分の順位の集計。
   - タブの中身は、開いたときと、同期が終わったときに読み直す。開いていないタブは読まない
     (開いたときに読むので)。
 - 取得のボタンは2つ(PLAN.md 13章「データ削除機能で決めたこと」)。
@@ -82,6 +83,8 @@ from er_encounter_search.gui.history_tab import HistoryTab
 from er_encounter_search.gui.search_tab import TAB_TITLE as SEARCH_TAB_TITLE
 from er_encounter_search.gui.search_tab import SearchTab
 from er_encounter_search.gui.settings_dialog import SettingsDialog
+from er_encounter_search.gui.stats_tab import TAB_TITLE as STATS_TAB_TITLE
+from er_encounter_search.gui.stats_tab import StatsTab
 from er_encounter_search.gui.sync_worker import (
     SyncFailed,
     SyncFinished,
@@ -89,6 +92,7 @@ from er_encounter_search.gui.sync_worker import (
     WorkerMessage,
     makeSyncJob,
 )
+from er_encounter_search.gui.widgets import Tab
 from er_encounter_search.store import repo
 from er_encounter_search.store.db import SchemaVersionError, openDb
 from er_encounter_search.store.sync_lock import SyncLockedError, acquireSyncLock
@@ -163,7 +167,7 @@ class EncounterApp:
         self._clock_after_id: str | None = None
         self.settings_dialog: SettingsDialog | None = None
         # 最後に中身を読み直したタブ(タブを切り替えたときだけ読み直すため)
-        self._shown_tab: SearchTab | HistoryTab | None = None
+        self._shown_tab: Tab | None = None
 
         root.title(WINDOW_TITLE)
         # Tk の既定は端末にトレースバックを出すだけで、exe(端末なし)では何も見えない
@@ -222,8 +226,16 @@ class EncounterApp:
             get_config=lambda: self.config,
             now=lambda: self._now(),
         )
+        self.stats_tab = StatsTab(
+            self.notebook,
+            get_conn=lambda: self.conn,
+            get_config=lambda: self.config,
+            now=lambda: self._now(),
+        )
+        self._tabs: tuple[Tab, ...] = (self.search_tab, self.history_tab, self.stats_tab)
         self.notebook.add(self.search_tab.frame, text=SEARCH_TAB_TITLE)
         self.notebook.add(self.history_tab.frame, text=HISTORY_TAB_TITLE)
+        self.notebook.add(self.stats_tab.frame, text=STATS_TAB_TITLE)
         self.notebook.bind("<<NotebookTabChanged>>", self.onTabChanged)
 
         # 下段: 進捗バー、状態、キャンセル
@@ -281,6 +293,7 @@ class EncounterApp:
             self.conn = None
             self.search_tab.disable()
             self.history_tab.disable()
+            self.stats_tab.disable()
             self._setSyncButtons("disabled")
             self.settings_button.configure(state="disabled")
             self._setStatus(f"起動できませんでした: {error}", error=True)
@@ -317,9 +330,9 @@ class EncounterApp:
         self.refreshCurrentTab()
         self.refreshLastSync()
 
-    def _currentTab(self) -> SearchTab | HistoryTab | None:
+    def _currentTab(self) -> Tab | None:
         selected = self.notebook.select()
-        for tab in (self.search_tab, self.history_tab):
+        for tab in self._tabs:
             if str(tab.frame) == selected:
                 return tab
         return None

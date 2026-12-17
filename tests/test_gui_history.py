@@ -133,7 +133,11 @@ def fmt(days: int) -> str:
 def testHistoryIsTheSecondTab(isolated, tk_root):
     app = makeApp(tk_root)
     tabs = app.notebook.tabs()
-    assert [app.notebook.tab(tab, "text") for tab in tabs] == ["プレイヤー検索", "試合の履歴"]
+    assert [app.notebook.tab(tab, "text") for tab in tabs] == [
+        "プレイヤー検索",
+        "試合の履歴",
+        "成績",
+    ]
     assert str(app.history_tab.frame) == tabs[1]
     # 起動したときは、プレイヤー検索のタブを開いている
     assert currentTabText(app) == "プレイヤー検索"

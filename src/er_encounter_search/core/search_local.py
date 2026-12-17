@@ -13,7 +13,7 @@ from er_encounter_search.core.normalize import normalizeNickname
 DEFAULT_LIMIT = 200
 
 # bot の行を除く条件。:exclude_bots が 1 のときだけ効く(値がない行は bot ではないとみなす)
-_BOT_FILTER = "(:exclude_bots = 0 OR (COALESCE(e.ml_bot, 0) = 0 AND COALESCE(e.is_ml_bot, 0) = 0))"
+BOT_FILTER = "(:exclude_bots = 0 OR (COALESCE(e.ml_bot, 0) = 0 AND COALESCE(e.is_ml_bot, 0) = 0))"
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,7 @@ def searchPlayers(
                g.start_dtm                                 AS last_met
         FROM encounters e JOIN my_games g USING (game_id)
         WHERE e.nickname_norm LIKE '%' || :pattern || '%' ESCAPE '\\'
-          AND {_BOT_FILTER}
+          AND {BOT_FILTER}
         GROUP BY e.nickname
         ORDER BY is_exact DESC, last_met_epoch DESC, e.nickname
         LIMIT :limit
@@ -102,7 +102,7 @@ def listEncounters(
         FROM encounters e JOIN my_games g USING (game_id)
              LEFT JOIN character_names cn ON cn.character_num = e.character_num
         WHERE e.nickname = :nickname
-          AND {_BOT_FILTER}
+          AND {BOT_FILTER}
         ORDER BY unixepoch(g.start_dtm) DESC, g.game_id DESC
         """,
         {"nickname": nickname, "exclude_bots": int(exclude_bots)},

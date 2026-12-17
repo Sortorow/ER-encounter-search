@@ -218,7 +218,11 @@ def testSearchIsInItsOwnTab(isolated, tk_root):
     app = harness.app
     # 真ん中はタブ(docs/PLAN_STATS.md 2章)。試合の履歴のタブは test_gui_history.py で確かめる
     tabs = app.notebook.tabs()
-    assert [app.notebook.tab(tab, "text") for tab in tabs] == ["プレイヤー検索", "試合の履歴"]
+    assert [app.notebook.tab(tab, "text") for tab in tabs] == [
+        "プレイヤー検索",
+        "試合の履歴",
+        "成績",
+    ]
     assert str(app.search_tab.frame) == tabs[0]
     # 検索欄はタブの中にあり、上段(取得のボタンの並び)にはない
     assert str(app.search_tab.query_entry).startswith(str(app.search_tab.frame))

@@ -6,12 +6,10 @@
   絞り込みを「すべて」に戻す。
 """
 
-import math
 import sqlite3
 import tkinter as tk
 from collections.abc import Callable
-from datetime import datetime, timedelta
-from tkinter import font as tkfont
+from datetime import datetime
 from tkinter import ttk
 
 from er_encounter_search.config import AppConfig
@@ -37,28 +35,27 @@ from er_encounter_search.display import (
     formatParty,
     formatRank,
 )
-from er_encounter_search.gui.widgets import makeTree
+from er_encounter_search.gui.widgets import (
+    ALL_FILTER,
+    DEFAULT_PERIOD_FILTER,
+    PERIOD_FILTERS,
+    makeChoiceCombo,
+    makeTree,
+    sinceForPeriod,
+)
 from er_encounter_search.store import repo
 
 TAB_TITLE = "試合の履歴"
 
-# 絞り込みの選択肢: (表示, 値)。値はモードの番号の組(None なら全部)と、日数(None なら全部)
+# モードの絞り込み: (表示, モードの番号の組。None なら全部)。期間は widgets.PERIOD_FILTERS
 MODE_FILTERS: tuple[tuple[str, tuple[int, ...] | None], ...] = (
     ("Normal と Rank", (2, 3)),
     ("Normal", (2,)),
     ("Rank", (3,)),
     ("Cobalt", (6,)),
-    ("すべて", None),
-)
-PERIOD_FILTERS: tuple[tuple[str, int | None], ...] = (
-    ("直近7日", 7),
-    ("直近30日", 30),
-    ("直近90日", 90),
-    ("すべて", None),
+    (ALL_FILTER, None),
 )
 DEFAULT_MODE_FILTER = "Normal と Rank"
-DEFAULT_PERIOD_FILTER = "直近90日"
-ALL_FILTER = "すべて"
 
 GAME_COLUMNS = (
     ("dtm", "日時", "2026-12-14 21:03", "w"),
@@ -135,10 +132,22 @@ class HistoryTab:
         filter_row.columnconfigure(4, weight=1)
         ttk.Label(filter_row, text="モード:").grid(row=0, column=0, padx=(0, 4))
         self.mode_var = tk.StringVar(value=DEFAULT_MODE_FILTER)
-        self.mode_combo = self._makeCombo(filter_row, self.mode_var, MODE_FILTERS, column=1)
+        self.mode_combo = makeChoiceCombo(
+            filter_row,
+            self.mode_var,
+            (label for label, _modes in MODE_FILTERS),
+            column=1,
+            on_select=self.refresh,
+        )
         ttk.Label(filter_row, text="期間:").grid(row=0, column=2, padx=(12, 4))
         self.period_var = tk.StringVar(value=DEFAULT_PERIOD_FILTER)
-        self.period_combo = self._makeCombo(filter_row, self.period_var, PERIOD_FILTERS, column=3)
+        self.period_combo = makeChoiceCombo(
+            filter_row,
+            self.period_var,
+            (label for label, _days in PERIOD_FILTERS),
+            column=3,
+            on_select=self.refresh,
+        )
         self.count_var = tk.StringVar()
         ttk.Label(filter_row, textvariable=self.count_var).grid(row=0, column=4, sticky="e")
 
@@ -174,29 +183,6 @@ class HistoryTab:
         ttk.Label(right, text="\n".join(HISTORY_LEGEND_LINES), justify="left").grid(
             row=3, column=0, columnspan=2, sticky="w", pady=(6, 0)
         )
-
-    def _makeCombo(
-        self,
-        parent: ttk.Frame,
-        variable: tk.StringVar,
-        choices: tuple[tuple[str, object], ...],
-        *,
-        column: int,
-    ) -> ttk.Combobox:
-        labels = [label for label, _value in choices]
-        # 幅は「0」の文字の数で指定する。全角の文字があっても切れないように、実際の幅から決める
-        body_font = tkfont.nametofont("TkDefaultFont")
-        widest = max(body_font.measure(label) for label in labels)
-        combo = ttk.Combobox(
-            parent,
-            textvariable=variable,
-            values=labels,
-            state="readonly",
-            width=math.ceil(widest / body_font.measure("0")) + 1,
-        )
-        combo.grid(row=0, column=column)
-        combo.bind("<<ComboboxSelected>>", lambda _event: self.refresh())
-        return combo
 
     # ---- 画面(app.py)から呼ぶもの ----
 
@@ -241,10 +227,7 @@ class HistoryTab:
         return dict(MODE_FILTERS).get(self.mode_var.get())
 
     def _selectedSince(self) -> str | None:
-        days = dict(PERIOD_FILTERS).get(self.period_var.get())
-        if days is None:
-            return None
-        return (self._now() - timedelta(days=days)).isoformat()
+        return sinceForPeriod(self.period_var.get(), self._now())
 
     # ---- 試合の一覧 ----
 

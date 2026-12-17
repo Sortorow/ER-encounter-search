@@ -1,7 +1,12 @@
 """画面のタブで共通に使う部品。"""
 
+import math
+import tkinter as tk
+from collections.abc import Callable, Iterable
+from datetime import datetime, timedelta
 from tkinter import font as tkfont
 from tkinter import ttk
+from typing import Any, Protocol
 
 # 列の幅に足す余白(ピクセル)
 COLUMN_PADDING = 20
@@ -10,6 +15,24 @@ TREE_HEIGHT_ROWS = 14
 
 # 表の列: (列の名前, 見出し, 幅を決めるための見本の文字列, 寄せ)
 type ColumnSpec = tuple[str, str, str, str]
+
+# 期間の絞り込み(試合の履歴と成績で共通): (表示, 日数。None なら全部)
+PERIOD_FILTERS: tuple[tuple[str, int | None], ...] = (
+    ("直近7日", 7),
+    ("直近30日", 30),
+    ("直近90日", 90),
+    ("すべて", None),
+)
+DEFAULT_PERIOD_FILTER = "直近90日"
+ALL_FILTER = "すべて"
+
+
+class Tab(Protocol):
+    """Notebook に置くタブ。画面(app.py)は、開いたときと同期の後に refresh を呼ぶ。"""
+
+    frame: ttk.Frame
+
+    def refresh(self) -> None: ...
 
 
 def makeTree(
@@ -40,3 +63,115 @@ def makeTree(
     tree.grid(row=row, column=0, sticky="nsew")
     scrollbar.grid(row=row, column=1, sticky="ns")
     return tree
+
+
+def makeChoiceCombo(
+    parent: ttk.Frame,
+    variable: tk.StringVar,
+    labels: Iterable[str],
+    *,
+    column: int,
+    on_select: Callable[[], None],
+) -> ttk.Combobox:
+    """選ぶだけの(入力できない)ドロップダウンを、parent の0行目の column 列に置く。"""
+    values = list(labels)
+    # 幅は「0」の文字の数で指定する。全角の文字があっても切れないように、実際の幅から決める
+    body_font = tkfont.nametofont("TkDefaultFont")
+    widest = max(body_font.measure(label) for label in values)
+    combo = ttk.Combobox(
+        parent,
+        textvariable=variable,
+        values=values,
+        state="readonly",
+        width=math.ceil(widest / body_font.measure("0")) + 1,
+    )
+    combo.grid(row=0, column=column)
+    combo.bind("<<ComboboxSelected>>", lambda _event: on_select())
+    return combo
+
+
+def sinceForPeriod(label: str, now: datetime) -> str | None:
+    """期間の絞り込みの表示から、その日時より後を数える基準の日時(ISO 8601)を返す。"""
+    days = dict(PERIOD_FILTERS).get(label)
+    if days is None:
+        return None
+    return (now - timedelta(days=days)).isoformat()
+
+
+class HeadingSorter:
+    """表の見出しをクリックすると、その列で並べ替える(docs/PLAN_STATS.md 2章)。
+
+    - 並べ替えは、表示の文字列ではなく、タブが渡す値で比べる(数や率を正しく並べるため)。
+    - 同じ列をもう一度クリックすると、向きが変わる。初めてクリックした列の向きは、
+      first_descending に入っていれば大きい順、そうでなければ小さい順。
+    - 値が None の行は、向きに関係なく最後に置く。値が同じ行は、渡した順のまま。
+    - 並べ替えている列の見出しに、向きの印(▲ 小さい順、▼ 大きい順)を付ける。
+    - 表を作り直すのはタブの役目。並べ方が変わったら on_change を呼ぶ。
+    """
+
+    ARROWS = {False: " ▲", True: " ▼"}
+
+    def __init__(
+        self,
+        tree: ttk.Treeview,
+        columns: tuple[ColumnSpec, ...],
+        *,
+        on_change: Callable[[], None],
+        first_descending: Iterable[str] = (),
+    ):
+        self._tree = tree
+        self._on_change = on_change
+        self._headings = {name: heading for name, heading, *_ in columns}
+        self._first_descending = frozenset(first_descending)
+        self.column: str | None = None
+        self.descending = False
+        for name in self._headings:
+            tree.heading(name, command=lambda name=name: self.toggle(name))
+            self._fitArrow(name)
+
+    def toggle(self, name: str) -> None:
+        """見出しをクリックしたとき。"""
+        if name == self.column:
+            self.descending = not self.descending
+        else:
+            self.column = name
+            self.descending = name in self._first_descending
+        self._updateHeadings()
+        self._on_change()
+
+    def setOrder(self, column: str | None, descending: bool) -> None:
+        """並べ方を決める(on_change は呼ばない。表を作り直す前に呼ぶ)。"""
+        self.column = column
+        self.descending = descending
+        self._updateHeadings()
+
+    def setHeading(self, name: str, text: str) -> None:
+        """見出しの文字を変える(切り口で、1列目の見出しが変わるときなど)。"""
+        self._headings[name] = text
+        self._fitArrow(name)
+        self._updateHeadings()
+
+    def sort[T](self, items: Iterable[T], value: Callable[[T, str], Any]) -> list[T]:
+        """value(行, 列の名前) で比べて並べ替えたリストを返す。"""
+        rows = list(items)
+        column = self.column
+        if column is None:
+            return rows
+        present = [row for row in rows if value(row, column) is not None]
+        missing = [row for row in rows if value(row, column) is None]
+        present.sort(key=lambda row: value(row, column), reverse=self.descending)
+        return present + missing
+
+    def _fitArrow(self, name: str) -> None:
+        """見出しに印を付けても切れないように、列の幅を広げる(狭めはしない)。"""
+        heading_font = tkfont.nametofont("TkHeadingFont")
+        text = self._headings[name]
+        needed = max(heading_font.measure(text + arrow) for arrow in self.ARROWS.values())
+        needed += COLUMN_PADDING
+        if self._tree.column(name, "width") < needed:
+            self._tree.column(name, width=needed)
+
+    def _updateHeadings(self) -> None:
+        for name, heading in self._headings.items():
+            arrow = self.ARROWS[self.descending] if name == self.column else ""
+            self._tree.heading(name, text=heading + arrow)
