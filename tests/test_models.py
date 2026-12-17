@@ -2,7 +2,7 @@ import pytest
 
 from er_encounter_search.api.errors import ApiResponseError
 from er_encounter_search.api.models import normalizeStartDtm, parseUserGameRow
-from fakes import loadFixture
+from fakes import FAKE_OWN_STATS, loadFixture, withOwnStats
 
 
 @pytest.mark.parametrize(
@@ -88,3 +88,21 @@ def testParseUserGameRowAllowsMissingOptionalFields():
     row = parseUserGameRow(raw)
     assert row.pre_made is None
     assert row.game_rank is None
+
+
+def testOwnStatsAreExtractedOnlyWhenAsked():
+    raw = withOwnStats(firstRow())
+    assert parseUserGameRow(raw).own_stats is None
+    stats = parseUserGameRow(raw, with_own_stats=True).own_stats
+    assert stats is not None
+    assert stats["playerKill"] == FAKE_OWN_STATS["playerKill"]
+    assert stats["killDetails"] == {"11": 2, "22": 1}
+    assert "killer" not in stats and "nickname" not in stats
+
+
+def testUnexpectedOwnStatsDoNotFailTheRow():
+    # 成績の値の形が想定外でも、試合の行の読み取りは失敗にしない
+    raw = withOwnStats(firstRow(), playerKill="many", killDetails="broken")
+    row = parseUserGameRow(raw, with_own_stats=True)
+    assert row.game_id == firstRow()["gameId"]
+    assert "playerKill" not in row.own_stats and "killDetails" not in row.own_stats

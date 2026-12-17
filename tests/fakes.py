@@ -84,6 +84,58 @@ def makeGameRow(game_id: int, **overrides: Any) -> dict[str, Any]:
     return row
 
 
+# 一覧の自分の行の成績(偽の値。キーの名前と値の形だけを実物に合わせる。PLAN_STATS.md 4.2節)
+FAKE_OWN_STATS: dict[str, Any] = {
+    "playerKill": 3,
+    "playerAssistant": 5,
+    "playerDeaths": 1,
+    "damageToPlayer": 12345,
+    "attackSpeed": 0.5,
+    "gambit": False,
+    "mmrBefore": 1000,
+    "mmrGain": 15,
+    "mmrAfter": 1015,
+    "equipment": {"0": 101101, "1": 202202, "2": 203303, "3": 204404, "4": 205505},
+    "equipFirstItemForLog": {"0": [101101], "1": [202202]},
+    "traitFirstCore": 7000000,
+    "traitFirstSub": [7000001, 7000002],
+    "skillOrderInfo": {"1": 1099100, "2": 1099200},
+    "foodCraftCount": [0, 1, 2],
+    "eventMissionResult": {},
+}
+# 保存した後の形(killDetails、deathDetails は数値の辞書になる)
+FAKE_OWN_STATS_SAVED: dict[str, Any] = {
+    **FAKE_OWN_STATS,
+    "killDetails": {"11": 2, "22": 1},
+    "deathDetails": {"33": 1},
+}
+# 一覧の行にあっても保存しないもの(偽の値)
+FAKE_EXCLUDED_FIELDS: dict[str, Any] = {
+    "killer": "OtherPlayer",
+    "killerCharacter": "SomeCharacter",
+    "killerUserNum": 123,
+    "placeOfDeath": "SomePlace",
+    "serverName": "SomeServer",
+    "creditSource": {"Kill": 1.0},
+    "battleZone1Winner": 1,
+    "gainedNormalMmrKFactor": 0.1,
+    "mlbot": False,
+    "unknownFutureKey": 1,
+}
+
+
+def withOwnStats(row: dict[str, Any], **overrides: Any) -> dict[str, Any]:
+    """試合の行(生の JSON 形式)に、偽の成績と、保存しないはずのフィールドを足す。"""
+    return {
+        **row,
+        **FAKE_OWN_STATS,
+        "killDetails": '{"11":2,"22":1}',
+        "deathDetails": '{"33":1}',
+        **FAKE_EXCLUDED_FIELDS,
+        **overrides,
+    }
+
+
 class FakeErServer:
     """ニックネーム検索、試合一覧、試合詳細、言語データの URL に答える偽の API サーバー。
 

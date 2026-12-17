@@ -1,8 +1,10 @@
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
 from er_encounter_search.api.models import UserGameRow
+from er_encounter_search.api.own_stats import OWN_STATS_KEYS_VERSION
 from er_encounter_search.store import db, repo
 
 
@@ -125,7 +127,8 @@ def testMigrationFromVersion1AddsEncounters(tmp_path):
     conn = db.openDb(path)
     with db.transaction(conn):
         repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
-    # バージョン1の DB を模す(encounters と character_names がない状態)
+    # バージョン1の DB を模す(encounters、character_names、my_game_stats がない状態)
+    conn.execute("DROP TABLE my_game_stats")
     conn.execute("DROP TABLE encounters")
     conn.execute("DROP TABLE character_names")
     repo.setMeta(conn, "schema_version", "1")
@@ -147,16 +150,41 @@ def testMigrationFromVersion2AddsCharacterNames(tmp_path):
     with db.transaction(conn):
         repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
         repo.replaceEncounters(conn, 1, [makeEncounter(1, "Other")])
-    # バージョン2の DB を模す(character_names がない状態)
+    # バージョン2の DB を模す(character_names と my_game_stats がない状態)
+    conn.execute("DROP TABLE my_game_stats")
     conn.execute("DROP TABLE character_names")
     repo.setMeta(conn, "schema_version", "2")
     conn.close()
 
     conn = db.openDb(path)
     try:
-        assert repo.getMeta(conn, "schema_version") == "3"
+        assert repo.getMeta(conn, "schema_version") == str(db.SCHEMA_VERSION)
         assert repo.countEncounters(conn) == 1  # 既存のデータは残る
         assert repo.countCharacterNames(conn) == 0
+    finally:
+        conn.close()
+
+
+def testMigrationFromVersion3AddsMyGameStats(tmp_path):
+    path = tmp_path / "test.db"
+    conn = db.openDb(path)
+    with db.transaction(conn):
+        repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
+        repo.replaceEncounters(conn, 1, [makeEncounter(1, "Other")])
+        repo.setMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE, "1")
+    # バージョン3の DB を模す(my_game_stats がない状態)
+    conn.execute("DROP TABLE my_game_stats")
+    repo.setMeta(conn, "schema_version", "3")
+    conn.close()
+
+    conn = db.openDb(path)
+    try:
+        assert repo.getMeta(conn, "schema_version") == "4"
+        assert repo.countMyGames(conn) == 1  # 既存のデータは残る
+        assert repo.countEncounters(conn) == 1
+        assert repo.countMyGameStats(conn) == 0
+        # 成績を埋めるための読み直しは、まだ終わっていない
+        assert repo.getMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE) is None
     finally:
         conn.close()
 
@@ -226,3 +254,37 @@ def testFindExistingGameIds():
         repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
     assert repo.findExistingGameIds(conn, [1, 2, 2]) == {1}
     assert repo.findExistingGameIds(conn, []) == set()
+
+
+def testInsertMyGameStatsSkipsMissingAndKeepsSaved():
+    conn = db.openDb(":memory:")
+    with_stats = replace(makeRow(1, "2026-12-10T21:00:00+09:00"), own_stats={"playerKill": 3})
+    without = makeRow(2, "2026-12-10T22:00:00+09:00")
+    with db.transaction(conn):
+        repo.insertMyGames(conn, [with_stats, without], "x")
+        assert repo.insertMyGameStats(conn, [with_stats, without], "T1") == 1
+    assert repo.loadMyGameStats(conn, 1) == {"playerKill": 3}
+    assert repo.loadMyGameStats(conn, 2) is None
+    assert repo.findGameIdsWithStats(conn, [1, 2, 3]) == {1}
+
+    # 保存済みの成績は上書きしない
+    changed = replace(with_stats, own_stats={"playerKill": 9})
+    with db.transaction(conn):
+        assert repo.insertMyGameStats(conn, [changed], "T2") == 0
+    assert repo.loadMyGameStats(conn, 1) == {"playerKill": 3}
+    row = conn.execute("SELECT keys_version, fetched_at FROM my_game_stats").fetchone()
+    assert (row["keys_version"], row["fetched_at"]) == (OWN_STATS_KEYS_VERSION, "T1")
+
+
+def testMyGameStatsRequireGameAndAreDeletedWithIt():
+    conn = db.openDb(":memory:")
+    orphan = replace(makeRow(1, "2026-12-10T21:00:00+09:00"), own_stats={})
+    with pytest.raises(sqlite3.IntegrityError):
+        with db.transaction(conn):
+            repo.insertMyGameStats(conn, [orphan], "x")
+    with db.transaction(conn):
+        repo.insertMyGames(conn, [orphan], "x")
+        repo.insertMyGameStats(conn, [orphan], "x")
+    assert repo.countMyGameStats(conn) == 1
+    conn.execute("DELETE FROM my_games WHERE game_id = 1")
+    assert repo.countMyGameStats(conn) == 0

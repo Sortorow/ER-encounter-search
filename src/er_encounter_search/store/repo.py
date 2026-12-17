@@ -1,12 +1,17 @@
 """DB の読み書き。"""
 
+import json
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from er_encounter_search.api.models import UserGameRow
+from er_encounter_search.api.own_stats import OWN_STATS_KEYS_VERSION
 
 META_MY_GAMES_BACKFILL_DONE = "my_games_backfill_done"
+# 成績を後から埋めるために、試合一覧を最後まで読み切ったか(PLAN_STATS.md 4.3節)
+META_OWN_STATS_BACKFILL_DONE = "own_stats_backfill_done"
 META_LAST_SYNC_AT = "last_sync_at"
 # キャラクター名を取り出した言語データの URL。URL に版(日時)が入っているので、変わったら取り直す
 META_L10N_PATH = "l10n_path"
@@ -173,6 +178,61 @@ def insertMyGames(
 
 def countMyGames(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) AS n FROM my_games").fetchone()["n"]
+
+
+def findGameIdsWithStats(conn: sqlite3.Connection, game_ids: Iterable[int]) -> set[int]:
+    """指定した game_id のうち、成績を保存済みのものを返す。"""
+    ids = list(set(game_ids))
+    if not ids:
+        return set()
+    placeholders = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"SELECT game_id FROM my_game_stats WHERE game_id IN ({placeholders})", ids
+    ).fetchall()
+    return {row["game_id"] for row in rows}
+
+
+def insertMyGameStats(
+    conn: sqlite3.Connection, rows: Iterable[UserGameRow], fetched_at: str
+) -> int:
+    """試合の行の成績(own_stats)を保存し、保存した数を返す。
+
+    成績を取り出していない行(own_stats が None)と、保存済みの試合は飛ばす(上書きしない)。
+    試合が my_games にないと、外部キーの制約で失敗する。
+    """
+    saved = 0
+    for row in rows:
+        if row.own_stats is None:
+            continue
+        cursor = conn.execute(
+            """
+            INSERT INTO my_game_stats(game_id, stats_json, keys_version, fetched_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(game_id) DO NOTHING
+            """,
+            (
+                row.game_id,
+                json.dumps(
+                    row.own_stats, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+                ),
+                OWN_STATS_KEYS_VERSION,
+                fetched_at,
+            ),
+        )
+        saved += cursor.rowcount
+    return saved
+
+
+def loadMyGameStats(conn: sqlite3.Connection, game_id: int) -> dict[str, Any] | None:
+    """保存した成績を返す。保存していなければ None。"""
+    row = conn.execute(
+        "SELECT stats_json FROM my_game_stats WHERE game_id = ?", (game_id,)
+    ).fetchone()
+    return json.loads(row["stats_json"]) if row is not None else None
+
+
+def countMyGameStats(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) AS n FROM my_game_stats").fetchone()["n"]
 
 
 def selectDetailTargets(

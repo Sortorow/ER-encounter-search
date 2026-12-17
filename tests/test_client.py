@@ -10,7 +10,16 @@ from er_encounter_search.api.errors import (
     ApiRateLimitError,
     ApiResponseError,
 )
-from fakes import TEST_API_KEY, FakeClock, QueuedTransport, jsonResponse, loadFixture, makeClient
+from fakes import (
+    FAKE_OWN_STATS,
+    TEST_API_KEY,
+    FakeClock,
+    QueuedTransport,
+    jsonResponse,
+    loadFixture,
+    makeClient,
+    withOwnStats,
+)
 
 NICKNAME_OK = loadFixture("user_nickname.json")
 NICKNAME_NOT_FOUND = loadFixture("user_nickname_not_found.json")
@@ -224,3 +233,19 @@ def testGetL10nPathRequiresPath(body):
     transport = QueuedTransport([jsonResponse(body)])
     with pytest.raises(ApiResponseError):
         makeClient(transport).getL10nPath("Japanese")
+
+
+def testUserGamesRowsCarryOwnStatsButGameRowsDoNot():
+    page = {
+        "code": 200,
+        "userGames": [withOwnStats(row) for row in PAGE1["userGames"]],
+    }
+    game = {"code": 200, "userGames": [withOwnStats(row) for row in GAME_RANK["userGames"]]}
+    transport = QueuedTransport([jsonResponse(page), jsonResponse(game)])
+    client = makeClient(transport)
+
+    (rows,) = list(client.iterUserGames("uid"))
+    assert all(row.own_stats is not None for row in rows)
+    assert rows[0].own_stats["playerKill"] == FAKE_OWN_STATS["playerKill"]
+    # 試合詳細の行(他人の行を含む)からは取り出さない
+    assert all(row.own_stats is None for row in client.getGame(1003))

@@ -2,9 +2,17 @@ import pytest
 
 from er_encounter_search.api.client import TransportResponse
 from er_encounter_search.api.errors import ApiAuthError
+from er_encounter_search.api.own_stats import OWN_STATS_KEYS
 from er_encounter_search.core.my_games_sync import MyNicknameNotFoundError, syncMyGames
 from er_encounter_search.store import db, repo
-from fakes import FakeErServer, makeClient, makeGameRow
+from fakes import (
+    FAKE_EXCLUDED_FIELDS,
+    FAKE_OWN_STATS_SAVED,
+    FakeErServer,
+    makeClient,
+    makeGameRow,
+    withOwnStats,
+)
 
 MY_NICKNAME = "Me"
 
@@ -246,3 +254,118 @@ def testCancelledFullSyncKeepsTheDeletedRange(conn, synced_then_deleted):
     rest = syncMyGames(makeClient(server), conn, MY_NICKNAME, full=True)
     assert rest.restored_count == 10
     assert repo.getMeta(conn, repo.META_DELETED_BEFORE) is None
+
+
+# ---- 自分の成績(PLAN_STATS.md 4.2節、4.3節)。成績の値はすべて偽の値 ----
+
+
+def makeGamesWithStats(first_id: int, count: int) -> list[dict]:
+    return [withOwnStats(row) for row in makeGames(first_id, count)]
+
+
+def statsIds(conn) -> set[int]:
+    return {row["game_id"] for row in conn.execute("SELECT game_id FROM my_game_stats")}
+
+
+def forgetStats(conn) -> None:
+    """成績を保存する前の版で同期した DB(バージョン3から上げた DB)と同じ状態にする。"""
+    with db.transaction(conn):
+        conn.execute("DELETE FROM my_game_stats")
+        repo.deleteMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE)
+
+
+def testNewGamesAreSavedWithOwnStats(conn):
+    server = FakeErServer({MY_NICKNAME: makeGamesWithStats(1000000, 15)})
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME, now=lambda: "T1")
+
+    assert statsIds(conn) == set(range(1000000, 1000015))
+    assert result.stats_filled == 0  # 新しい試合の成績は、埋めた数に入れない
+    saved = repo.loadMyGameStats(conn, 1000003)
+    for key, value in FAKE_OWN_STATS_SAVED.items():
+        assert saved[key] == value, key
+    # 許可リストの外のキー、文字列、my_games と重なるキーは保存しない
+    assert set(saved) <= OWN_STATS_KEYS
+    for key in (*FAKE_EXCLUDED_FIELDS, "gameId", "nickname", "startDtm", "characterNum"):
+        assert key not in saved, key
+    assert repo.getMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE) == "1"
+
+
+def testUpdateFillsStatsOfExistingGamesByReadingToTheEnd(conn):
+    games = makeGamesWithStats(1000000, 25)
+    server = FakeErServer({MY_NICKNAME: games})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    forgetStats(conn)
+    games[:0] = makeGamesWithStats(1000025, 3)
+    server.requests.clear()
+
+    progress = []
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME, on_progress=progress.append)
+    # 1ページ目に新しい試合が3件あっても、成績を埋めるために最後まで読む
+    assert result.pages_read == 3
+    assert sorted(result.new_game_ids) == [1000025, 1000026, 1000027]
+    assert result.stats_filled == 25
+    assert [(p.new_count, p.stats_filled) for p in progress] == [(3, 7), (3, 17), (3, 25)]
+    assert statsIds(conn) == set(range(1000000, 1000028))
+    assert repo.getMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE) == "1"
+
+    # 埋め終わった後は、今までどおり数ページで止まる
+    server.requests.clear()
+    again = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert again.pages_read == 1
+    assert again.stats_filled == 0
+
+
+def testCancelledFillContinuesOnTheNextUpdate(conn):
+    server = FakeErServer({MY_NICKNAME: makeGamesWithStats(1000000, 25)})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    forgetStats(conn)
+
+    first = syncMyGames(makeClient(server), conn, MY_NICKNAME, should_cancel=lambda: True)
+    assert first.cancelled
+    assert first.stats_filled == 10
+    assert repo.getMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE) is None
+
+    # 1ページ目は埋め終わっているが、読み切るまでは止まらずに続きを埋める
+    second = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert second.pages_read == 3
+    assert second.stats_filled == 15
+    assert statsIds(conn) == set(range(1000000, 1000025))
+    assert repo.getMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE) == "1"
+
+
+def testStatsAreNotSavedForTheDeletedRange(conn):
+    server = FakeErServer({MY_NICKNAME: makeGamesWithStats(1000000, 25)})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    deleteOldGames(conn)
+    # 試合を削除すると、その成績も消える
+    assert statsIds(conn) == set(range(1000010, 1000025))
+    forgetStats(conn)
+
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert result.pages_read == 3
+    assert result.skipped_deleted == 10
+    assert result.stats_filled == 15
+    assert storedIds(conn) == statsIds(conn) == set(range(1000010, 1000025))
+
+
+def testFullSyncSavesStatsOfRestoredGames(conn, synced_then_deleted):
+    server = synced_then_deleted
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME, full=True)
+    assert result.restored_count == 10
+    assert result.stats_filled == 0  # 残っていた試合には、成績がもうある
+    assert statsIds(conn) == set(range(1000000, 1000028))
+
+
+def testRowWithoutStatsKeysIsSavedAsEmptyStats(conn):
+    # 許可リストのキーが1つもない行も、空の成績として保存する(何度も読み直さないように)
+    games = [
+        {key: value for key, value in row.items() if key not in OWN_STATS_KEYS}
+        for row in makeGames(1000000, 15)
+    ]
+    server = FakeErServer({MY_NICKNAME: games})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert repo.loadMyGameStats(conn, 1000000) == {}
+
+    server.requests.clear()
+    again = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert again.pages_read == 1

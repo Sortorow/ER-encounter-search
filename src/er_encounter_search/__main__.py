@@ -146,9 +146,10 @@ def loadSyncConfig() -> AppConfig | None:
 
 
 def printMyGamesProgress(progress: MyGamesProgress) -> None:
+    filled = f"、成績を埋めた試合 {progress.stats_filled} 件" if progress.stats_filled else ""
     print(
         f"  {progress.pages_read} ページ目まで読みました"
-        f"(試合 {progress.rows_read} 件、新規 {progress.new_count} 件)"
+        f"(試合 {progress.rows_read} 件、新規 {progress.new_count} 件{filled})"
     )
 
 
@@ -159,6 +160,8 @@ def printMyGamesResult(conn: sqlite3.Connection, result: MyGamesSyncResult) -> N
     )
     if result.restored_count:
         print(f"  削除した範囲の試合 {result.restored_count} 件を取り直しました(新規に含みます)")
+    if result.stats_filled:
+        print(f"  すでにある試合 {result.stats_filled} 件に、自分の成績を埋めました")
     if not result.backfill_done:
         print("初回の取得はまだ最後まで終わっていません。もう一度実行してください")
 

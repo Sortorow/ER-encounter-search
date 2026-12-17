@@ -219,6 +219,6 @@ def testConfirmationTellsWhatSyncCanRestore(conn, deleted_first, days, expected)
         deleteData(conn, DeletionRange(90), NOW)
     text = describeConfirmation(previewDeletion(conn, DeletionRange(days), NOW))
     lines = text.splitlines()
-    assert lines[0].endswith("を削除します。元に戻せません。")
+    assert lines[0].endswith("を削除します。試合ごとの自分の成績も消えます。元に戻せません。")
     assert lines[1] == expected
     assert lines[2] == "「最新の情報を取得」では、削除した試合は取り直しません。"

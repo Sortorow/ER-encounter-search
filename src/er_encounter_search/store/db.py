@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # バージョンごとのマイグレーション。キーは「そのバージョンにするための SQL」
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -59,6 +59,17 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         CREATE TABLE character_names (
           character_num  INTEGER PRIMARY KEY,
           name           TEXT NOT NULL
+        )
+        """,
+    ),
+    # 自分の行の成績(PLAN_STATS.md 4.2節)。許可リストのキーだけを入れた JSON で持つ
+    4: (
+        """
+        CREATE TABLE my_game_stats (
+          game_id       INTEGER PRIMARY KEY REFERENCES my_games(game_id) ON DELETE CASCADE,
+          stats_json    TEXT NOT NULL,
+          keys_version  INTEGER NOT NULL,
+          fetched_at    TEXT NOT NULL
         )
         """,
     ),

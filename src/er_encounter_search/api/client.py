@@ -170,7 +170,7 @@ class ErApiClient:
     def iterUserGames(
         self, user_id: str, start_cursor: str | None = None
     ) -> Iterator[list[UserGameRow]]:
-        """ユーザーの試合一覧を、ページ単位で返す。
+        """ユーザーの試合一覧を、ページ単位で返す。行には、そのユーザーの成績も入れる。
 
         次のページは、呼び出し側が次の要素を求めたときに初めて取得する。
         """
@@ -187,7 +187,7 @@ class ErApiClient:
                 raise ApiResponseError("userGames が配列ではありません")
             if not raw_rows:
                 return
-            yield [parseUserGameRow(raw) for raw in raw_rows]
+            yield [parseUserGameRow(raw, with_own_stats=True) for raw in raw_rows]
 
             next_value = body.get("next")
             if next_value is None or next_value == "":
@@ -210,7 +210,7 @@ class ErApiClient:
         return l10n_path
 
     def getGame(self, game_id: int) -> list[UserGameRow]:
-        """試合の全参加者の行を取得する。"""
+        """試合の全参加者の行を取得する。成績は取り出さない(他人の行を含むため)。"""
         body = self._request(f"/v1/games/{int(game_id)}")
         raw_rows = body.get("userGames")
         if not isinstance(raw_rows, list) or not raw_rows:

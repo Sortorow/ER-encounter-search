@@ -445,7 +445,10 @@ def countRows(sql: str) -> int:
 def testDeleteDataWithoutYesOnlyShowsTarget(synced_server, fixed_now, capsys):
     assert cli.main(["delete-data", "--all"]) == cli.EXIT_OK
     output = capsys.readouterr().out
-    assert "すべての試合 20 件(参加者 延べ 43 人)を削除します。元に戻せません。" in output
+    assert (
+        "すべての試合 20 件(参加者 延べ 43 人)を削除します。"
+        "試合ごとの自分の成績も消えます。元に戻せません。" in output
+    )
     assert "直近90日の試合なので、「同期」を押すと取り直せます。" in output
     assert "--yes を付けて" in output
     # 数えるだけで、何も消さない
@@ -529,3 +532,24 @@ def testDeleteDataWithoutDbDoesNotCreateIt(isolated, capsys):
     assert cli.main(["delete-data", "--all", "--yes"]) == cli.EXIT_OK
     assert "削除するデータがありません" in capsys.readouterr().out
     assert not configuredDbPath().exists()
+
+
+def testUpdateFillsOwnStatsOfExistingGames(fake_server, capsys):
+    assert cli.main(["sync"]) == cli.EXIT_OK
+    assert "成績を埋めた" not in capsys.readouterr().out
+    # 成績を保存する前の版で同期した DB と同じ状態にする
+    conn = openTestDb()
+    try:
+        with db.transaction(conn):
+            conn.execute("DELETE FROM my_game_stats")
+            repo.deleteMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE)
+    finally:
+        conn.close()
+    fake_server.requests.clear()
+
+    assert cli.main(["update"]) == cli.EXIT_OK
+    output = capsys.readouterr().out
+    # 成績を埋めるために、一覧を最後まで(2ページ)読む
+    assert fake_server.countRequests("/v1/user/games/uid/") == 2
+    assert "(試合 10 件、新規 0 件、成績を埋めた試合 10 件)" in output
+    assert "すでにある試合 20 件に、自分の成績を埋めました" in output

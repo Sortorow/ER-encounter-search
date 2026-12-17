@@ -16,6 +16,7 @@ import pytest
 from er_encounter_search import config as config_module
 from er_encounter_search.api.client import TransportResponse
 from er_encounter_search.config import AppConfig, getConfigPath, loadConfig, saveConfig
+from er_encounter_search.core.my_games_sync import MyGamesProgress
 from er_encounter_search.gui.app import NICKNAME_MISSING_MESSAGE, EncounterApp
 from er_encounter_search.gui.search_tab import (
     EMPTY_QUERY_MESSAGE,
@@ -804,7 +805,10 @@ def testDeleteFromSettingsAsksFirstThenDeletes(configured, tk_root):
     dialog.deleteSelected()
     title, message = confirm.asked[0]
     assert title == "データの削除"
-    assert message.startswith("すべての試合 20 件(参加者 延べ 43 人)を削除します。元に戻せません。")
+    assert message.startswith(
+        "すべての試合 20 件(参加者 延べ 43 人)を削除します。"
+        "試合ごとの自分の成績も消えます。元に戻せません。"
+    )
     assert "「最新の情報を取得」では、削除した試合は取り直しません。" in message
     assert repo.countMyGames(app.conn) == 20
 
@@ -853,3 +857,38 @@ def testEnterInDaysEntryDoesNotSaveSettings(configured, tk_root):
     assert not dialog.closed
     assert dialog.deletion_target_var.get().startswith("対象: 2026-12-10 12:00 より前の試合 3 件")
     dialog.close()
+
+
+def forgetOwnStats(conn) -> None:
+    """成績を保存する前の版で同期した DB と同じ状態にする。"""
+    with db.transaction(conn):
+        conn.execute("DELETE FROM my_game_stats")
+        repo.deleteMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE)
+
+
+def testUpdateReportsOwnStatsFilledIntoExistingGames(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+    app = harness.app
+    harness.syncToEnd()
+    assert "成績を埋めた" not in app.status_var.get()  # 新しい試合だけのときは出さない
+    forgetOwnStats(app.conn)
+
+    app.startUpdate()
+    harness.pumpUntil(lambda: not app.syncing)
+    status = app.status_var.get()
+    assert status.startswith("最新の情報を取得しました")
+    assert "自分の試合: 新規 0 件" in status
+    assert "成績を埋めた試合: 20 件" in status
+    assert repo.countMyGameStats(app.conn) == 20
+
+
+def testMyGamesProgressShowsFilledStats(configured, tk_root):
+    app = Harness(tk_root, makeFixtureServer()).app
+    app._handleWorkerMessage(MyGamesProgress(pages_read=2, rows_read=20, new_count=1))
+    assert app.status_var.get() == "[2/3] 自分の試合一覧: 2 ページ目まで読みました(新規 1 件)"
+    app._handleWorkerMessage(
+        MyGamesProgress(pages_read=2, rows_read=20, new_count=1, stats_filled=19)
+    )
+    assert app.status_var.get() == (
+        "[2/3] 自分の試合一覧: 2 ページ目まで読みました(新規 1 件、成績を埋めた試合 19 件)"
+    )

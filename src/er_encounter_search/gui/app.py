@@ -544,9 +544,13 @@ class EncounterApp:
                 # 名前は手順1で保存済みなので、同期の途中でも案内を消す(検索でも名前が出る)
                 self.search_tab.refreshNamesHint()
             case MyGamesProgress():
+                filled = (
+                    f"、成績を埋めた試合 {message.stats_filled} 件" if message.stats_filled else ""
+                )
                 self._showProgress(
                     f"[{STEP_MY_GAMES}/{STEP_COUNT}] 自分の試合一覧: "
-                    f"{message.pages_read} ページ目まで読みました(新規 {message.new_count} 件)"
+                    f"{message.pages_read} ページ目まで読みました"
+                    f"(新規 {message.new_count} 件{filled})"
                 )
             case EncounterProgress():
                 self.progress.configure(maximum=message.total, value=message.done)
@@ -618,6 +622,8 @@ class EncounterApp:
                 else ""
             )
             details.append(f"自分の試合: 新規 {len(my_games.new_game_ids)} 件{restored}")
+            if my_games.stats_filled:
+                details.append(f"成績を埋めた試合: {my_games.stats_filled} 件")
         encounters = result.encounters
         if encounters is not None:
             if encounters.total == 0:

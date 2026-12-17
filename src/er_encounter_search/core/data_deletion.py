@@ -138,7 +138,9 @@ def describeTarget(summary: DeletionSummary) -> str:
 
 def describeConfirmation(summary: DeletionSummary) -> str:
     """削除する前の確認の文。"""
-    lines = [f"{describeTarget(summary)}を削除します。元に戻せません。"]
+    lines = [
+        f"{describeTarget(summary)}を削除します。試合ごとの自分の成績も消えます。元に戻せません。"
+    ]
     recoverable = summary.game_count - summary.unrecoverable_count
     if summary.unrecoverable_count == 0:
         lines.append("直近90日の試合なので、「同期」を押すと取り直せます。")
