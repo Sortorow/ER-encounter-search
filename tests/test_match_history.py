@@ -195,6 +195,17 @@ def testParticipantsOfGameWithoutDetailsAreOnlyMe(conn):
     assert [p.relation for p in listParticipants(conn, 1)] == [RELATION_SELF]
 
 
+def testMyPartySizeComesFromSavedStats(conn):
+    # 成績の値は偽のもの
+    addGame(conn, 1, own_stats={"preMade": 2, "playerKill": 1})
+    addGame(conn, 2)  # 成績がない(90日より前の試合など)
+    addGame(conn, 3, own_stats={"preMade": 2.5})  # 想定外の形
+
+    assert listParticipants(conn, 1)[0].pre_made == 2
+    assert listParticipants(conn, 2)[0].pre_made is None
+    assert listParticipants(conn, 3)[0].pre_made is None
+
+
 # ---- 参加者の状態と、出せない理由 ----
 
 

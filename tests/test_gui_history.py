@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from er_encounter_search import config as config_module
+from er_encounter_search.core.own_stats_view import NO_STATS_MESSAGE
 from er_encounter_search.gui import app as app_module
 from er_encounter_search.gui.app import EncounterApp
 from er_encounter_search.gui.history_tab import (
@@ -23,6 +24,7 @@ from er_encounter_search.gui.history_tab import (
     NO_SELECTION_MESSAGE,
 )
 from er_encounter_search.store import db, repo
+from fakes import FAKE_OWN_STATS
 from game_data import MY_NICKNAME, addGame, player
 
 JST = timezone(timedelta(hours=9))
@@ -161,7 +163,7 @@ def testDefaultFiltersShowNormalAndRankOfLast90Days(isolated, tk_root):
     ]
     assert tab.count_var.get() == "3 試合"
     assert tab.games_title_var.get() == GAMES_TITLE
-    assert tab.participants_title_var.get() == NO_SELECTION_MESSAGE
+    assert tab.game_title_var.get() == NO_SELECTION_MESSAGE
     assert tab.participants_info_var.get() == ""
 
 
@@ -199,7 +201,7 @@ def testCobaltGameIsMarkedAsNotTarget(isolated, tk_root):
     assert gameRows(app) == [(fmt(5), "Cobalt", "ビヒョン", "#1", "対象外")]
     selectGame(app, tk_root, 3)
     assert participantRows(app) == []
-    assert app.history_tab.participants_title_var.get() == f"{fmt(5)} Cobalt の参加者"
+    assert app.history_tab.game_title_var.get() == f"{fmt(5)} Cobalt の試合"
     assert "Cobalt は対象モード([設定])ではないので" in app.history_tab.participants_info_var.get()
 
 
@@ -212,12 +214,13 @@ def testSelectingGameShowsEveryoneInRankOrder(isolated, tk_root):
     # 自分を含めて順位の順。チームの番号は出さない。bot も印を付けて出す
     assert participantRows(app) == [
         ("#1", "敵", "Winner", "ヤン", "3人組", ""),
-        ("#2", "自分", MY_NICKNAME, "ビヒョン", "—", ""),
+        # 自分のパーティの人数は、成績がない試合では分からない
+        ("#2", "自分", MY_NICKNAME, "ビヒョン", "-", ""),
         ("#2", "味方", "Friend1", "アヤ", "2人組", ""),
         ("#3", "敵", "Loser", "アヤ", "ソロ", ""),
         ("#4", "敵", "BotX", "アヤ", "-", "bot"),
     ]
-    assert app.history_tab.participants_title_var.get() == f"{fmt(3)} Normal の参加者"
+    assert app.history_tab.game_title_var.get() == f"{fmt(3)} Normal の試合"
     assert app.history_tab.participants_info_var.get() == (
         "5 人(うち bot 1 人)。順位の順に並べています"
     )
@@ -389,3 +392,167 @@ def testHistoryCannotBeUsedWhenDbFailsToOpen(isolated, tk_root, monkeypatch):
     # 開いても、何も読まない(エラーにならない)
     openHistory(app, tk_root)
     assert gameIds(app) == []
+
+
+# ---- 自分の成績(PLAN_STATS.md 4.5節) ----
+
+
+def addGamesWithStats(conn: sqlite3.Connection) -> None:
+    """成績がある試合(Rank、参加者を取得済み)と、成績がある Cobalt の試合(参加者は対象外)。
+
+    名前も成績も偽の値。
+    """
+    with db.transaction(conn):
+        repo.replaceGameNames(
+            conn,
+            {
+                repo.KIND_CHARACTER: {10: "キャラA", 20: "キャラB"},
+                repo.KIND_ITEM: {101101: "道具A"},
+                repo.KIND_MASTERY: {6: "武器A"},
+                repo.KIND_TACTICAL: {10: "戦術A"},
+            },
+            "/l10n/x.txt",
+        )
+    stats = {
+        **FAKE_OWN_STATS,
+        "preMade": 2,
+        "bestWeapon": 6,
+        "bestWeaponLevel": 20,
+        "tacticalSkillGroup": 10,
+        "tacticalSkillLevel": 1,
+        "damageFromPlayer": 23456,
+        "protectAbsorb": 567,
+        "ccTimeToPlayer": 3.5,
+    }
+    addGame(
+        conn,
+        11,
+        daysAgo(2),
+        mode=3,
+        my_rank=1,
+        participants=[player("Mate", "ally", 1, team=1, character_num=20, pre_made=2)],
+        own_stats=stats,
+    )
+    addGame(conn, 12, daysAgo(4), mode=6, my_rank=2, own_stats={**stats, "preMade": 3})
+    addGame(conn, 13, daysAgo(6), mode=2, my_rank=3)  # 成績がない
+
+
+def testOwnStatsOfSelectedGameAreShown(isolated, tk_root):
+    app = makeApp(tk_root)
+    addGamesWithStats(app.conn)
+    openHistory(app, tk_root)
+    selectGame(app, tk_root, 11)
+
+    text = app.history_tab.ownStatsText()
+    # 数字の表は、タブで列をそろえる。値がないものは「—」
+    assert text.splitlines() == [
+        "戦闘\t\t防御と回復",
+        "キル\t3\tプレイヤーから受けたダメージ\t23,456",
+        "アシスト\t5\tシールドのダメージ吸収量\t567",
+        "デス\t1\tうちプレイヤーから\t—",
+        "与ダメージ\t12,345\tうち動物から\t—",
+        "与えたCC時間(秒)\t3.5\t回復量(自然回復を除く)\t—",
+        # 左の列は、まとまりのあいだを1行空ける
+        "\t\t味方への回復量\t—",
+        "その他",
+        "生存時間\t—",
+        "動物\t—",
+        "RP\t+15",
+        "試合の後の RP\t1,015",
+        "",
+        "ビルド",
+        "武器\t武器A Lv20",
+        "戦術スキル\t戦術A Lv1",
+        "装備\t武器\t道具A",
+        "\t胴\t202202",
+        "\t頭\t203303",
+        "\t腕\t204404",
+        "\t脚\t205505",
+        "特性\t7000000(コア) / 7000001、7000002 / —",
+        "スキル\tQ W",
+    ]
+    # 自分の行に、パーティの人数を出す
+    assert participantRows(app)[0][:5] == ("#1", "自分", MY_NICKNAME, "キャラA", "2人組")
+
+
+def testOwnStatsAreShownEvenWithoutParticipants(isolated, tk_root):
+    app = makeApp(tk_root)
+    addGamesWithStats(app.conn)
+    openHistory(app, tk_root)
+    app.history_tab.mode_var.set("すべて")
+    app.history_tab.refresh()
+    selectGame(app, tk_root, 12)
+
+    # Cobalt は参加者を取得しないが、成績は試合一覧から取っているので出す
+    assert participantRows(app) == []
+    assert "対象モード" in app.history_tab.participants_info_var.get()
+    text = app.history_tab.ownStatsText()
+    assert text.splitlines()[1].startswith("キル\t3\t")
+    # Rank ではないので RP の行はない
+    assert "RP" not in text
+
+
+def testGameWithoutStatsSaysSoAndClearingEmptiesTheBox(isolated, tk_root):
+    app = makeApp(tk_root)
+    addGamesWithStats(app.conn)
+    openHistory(app, tk_root)
+    selectGame(app, tk_root, 13)
+    assert app.history_tab.ownStatsText() == NO_STATS_MESSAGE
+
+    # 絞り込みで選んでいた試合が隠れたら、欄も空にする
+    app.history_tab.mode_var.set("Rank")
+    app.history_tab.refresh()
+    tk_root.update()
+    assert app.history_tab.ownStatsText() == ""
+
+
+def testRightSideHasParticipantsAndOwnStatsTabs(isolated, tk_root):
+    app = makeApp(tk_root)
+    tab = app.history_tab
+    notebook = tab.detail_notebook
+    assert [notebook.tab(page, "text") for page in notebook.tabs()] == ["参加者", "自分の成績"]
+    assert notebook.select() == str(tab.participants_page)
+
+
+def testChosenTabIsKeptWhenAnotherGameIsSelected(isolated, tk_root):
+    app = makeApp(tk_root)
+    addGamesWithStats(app.conn)
+    openHistory(app, tk_root)
+    tab = app.history_tab
+    selectGame(app, tk_root, 11)
+    tab.detail_notebook.select(tab.own_stats_page)
+    tk_root.update()
+
+    selectGame(app, tk_root, 13)
+    assert tab.detail_notebook.select() == str(tab.own_stats_page)
+    assert tab.ownStatsText() == NO_STATS_MESSAGE
+
+
+def testSwitchingTheRightTabDoesNotReload(isolated, tk_root, monkeypatch):
+    app = makeApp(tk_root)
+    openHistory(app, tk_root)
+    calls: list[str] = []
+    monkeypatch.setattr(app.history_tab, "refresh", lambda: calls.append("history"))
+
+    # 右のタブの切り替えは、外のタブ(プレイヤー検索などとの切り替え)とは別のもの
+    app.history_tab.detail_notebook.select(app.history_tab.own_stats_page)
+    tk_root.update()
+    assert calls == []
+    assert currentTabText(app) == "試合の履歴"
+
+
+def testOpeningGameFromSearchShowsParticipantsTab(isolated, tk_root):
+    app = makeApp(tk_root)
+    addSampleGames(app.conn)
+    openHistory(app, tk_root)
+    tab = app.history_tab
+    tab.detail_notebook.select(tab.own_stats_page)
+    app.notebook.select(app.search_tab.frame)
+    tk_root.update()
+    searchAndPick(app, tk_root, "Friend1", 1)
+
+    app.search_tab.onDetailActivate()
+    tk_root.update()
+    assert currentTabText(app) == "試合の履歴"
+    # 参加者を見るための移動なので、「参加者」のタブにする
+    assert tab.detail_notebook.select() == str(tab.participants_page)

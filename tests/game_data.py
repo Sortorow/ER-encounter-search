@@ -21,8 +21,12 @@ def addGame(
     participants=(),
     status: str | None = None,
     failures: int = 0,
+    own_stats: dict | None = None,
 ):
-    """自分の試合を1件足す。participants を渡すと、参加者を取得済み(complete)にする。"""
+    """自分の試合を1件足す。participants を渡すと、参加者を取得済み(complete)にする。
+
+    own_stats を渡すと、自分の成績も保存する(値は偽のものを渡すこと)。
+    """
     my_row = UserGameRow(
         game_id=game_id,
         nickname=MY_NICKNAME,
@@ -36,9 +40,12 @@ def addGame(
         pre_made=1,
         victory=0,
         give_up=0,
+        own_stats=own_stats,
     )
     with db.transaction(conn):
         repo.insertMyGames(conn, [my_row], "T")
+        if own_stats is not None:
+            repo.insertMyGameStats(conn, [my_row], "T")
         if participants:
             repo.replaceEncounters(conn, game_id, [make(game_id) for make in participants])
             repo.setDetailStatus(conn, game_id, repo.DETAIL_COMPLETE)

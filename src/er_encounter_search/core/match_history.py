@@ -51,7 +51,7 @@ class Participant:
     character_num: int | None
     character_name: str | None
     game_rank: int | None
-    pre_made: int | None  # パーティの人数。自分の行は保存していないので None
+    pre_made: int | None  # パーティの人数。自分の行は、保存した成績の preMade(なければ None)
     is_bot: bool
     team_number: int | None  # 並べ替えにだけ使う(画面には出さない)
 
@@ -179,9 +179,10 @@ def listParticipants(conn: sqlite3.Connection, game_id: int) -> list[Participant
     me = conn.execute(
         """
         SELECT g.my_nickname, g.my_team_number, g.my_character_num, g.my_game_rank,
-               cn.name AS character_name
+               cn.name AS character_name, json_extract(s.stats_json, '$.preMade') AS pre_made
         FROM my_games g
           LEFT JOIN game_names cn ON cn.kind = 'character' AND cn.code = g.my_character_num
+          LEFT JOIN my_game_stats s ON s.game_id = g.game_id
         WHERE g.game_id = ?
         """,
         (game_id,),
@@ -195,7 +196,8 @@ def listParticipants(conn: sqlite3.Connection, game_id: int) -> list[Participant
             character_num=me["my_character_num"],
             character_name=me["character_name"],
             game_rank=me["my_game_rank"],
-            pre_made=None,
+            # 成績は許可リストで数値に絞って保存しているが、念のため整数のときだけ使う
+            pre_made=me["pre_made"] if type(me["pre_made"]) is int else None,
             is_bot=False,
             team_number=me["my_team_number"],
         )
