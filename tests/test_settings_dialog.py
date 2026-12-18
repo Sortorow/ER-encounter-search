@@ -11,13 +11,13 @@ from er_encounter_search.gui.settings_dialog import (
     SettingsForm,
     applySettingsForm,
     formatRate,
+    formOf,
 )
 
 BASE = AppConfig(
     my_nickname="Old",
     rate_per_sec=1.0,
     target_modes=[2, 3],
-    db_path="D:/custom/encounters.db",
     api_key_file="D:/keys/key.txt",
     exclude_bots=True,
 )
@@ -45,7 +45,6 @@ def testValidFormUpdatesOnlyEditableItems():
     assert config.target_modes == [2, 3]
     assert config.exclude_bots is False
     # 画面にない項目はそのまま
-    assert config.db_path == BASE.db_path
     assert config.api_key_file == BASE.api_key_file
     # 元の設定は変えない
     assert BASE.my_nickname == "Old"
@@ -109,3 +108,12 @@ def testUnselectableModesFromFormAreIgnored():
 @pytest.mark.parametrize(("rate", "expected"), [(1.0, "1"), (0.5, "0.5"), (2.0, "2")])
 def testFormatRate(rate, expected):
     assert formatRate(rate) == expected
+
+
+def testFormOfMatchesUnchangedDialog():
+    # 画面を開いたまま何も変えなければ、保存していない変更はない
+    assert formOf(BASE) == SettingsForm(
+        my_nickname="Old", rate_text="1", selected_modes=frozenset({2, 3}), exclude_bots=True
+    )
+    assert formOf(AppConfig(target_modes=[3, 6])).selected_modes == frozenset({3})
+    assert formOf(AppConfig()).my_nickname == ""

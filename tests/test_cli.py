@@ -67,6 +67,29 @@ def testConfigExcludeBotsDefaultsToOnAndCanBeTurnedOff(isolated, capsys):
     assert config_module.loadConfig(config_module.getConfigPath()).exclude_bots is True
 
 
+def testConfigFollowsDataDirChosenInGui(isolated, capsys):
+    # 画面で保存先を変えたとき(保存先の記録がある)は、CLI も同じ保存先を使う
+    chosen = isolated / "chosen"
+    chosen.mkdir()
+    config_module.saveDataDir(chosen)
+    assert cli.main(["config", "--my-nickname", "自分"]) == cli.EXIT_OK
+    output = capsys.readouterr().out
+    assert f"保存先      : {chosen}" in output
+    assert f"DB          : {chosen / 'encounters.db'}" in output
+    assert config_module.loadConfig(chosen / "config.json").my_nickname == "自分"
+
+
+def testMissingDataDirIsConfigError(isolated, capsys):
+    gone = isolated / "gone"
+    gone.mkdir()
+    config_module.saveDataDir(gone)
+    gone.rmdir()
+    assert cli.main(["search", "player"]) == cli.EXIT_CONFIG_ERROR
+    assert "保存先のフォルダが見つかりません" in capsys.readouterr().err
+    # 見つからないフォルダを作らない
+    assert not gone.exists()
+
+
 def testConfigReportsMissingKey(isolated, capsys):
     assert cli.main(["config"]) == cli.EXIT_OK
     assert "APIキーが見つかりません" in capsys.readouterr().out
@@ -111,8 +134,7 @@ def fake_server(isolated, monkeypatch, capsys):
 
 
 def configuredDbPath():
-    config = config_module.loadConfig(config_module.getConfigPath())
-    return config_module.resolveDbPath(config, config_module.getConfigDir())
+    return config_module.getDbPath()
 
 
 def openTestDb():
@@ -377,8 +399,7 @@ def testSearchNotFound(synced_server, capsys):
 def testSearchWithoutDataDoesNotCreateDb(isolated, capsys):
     assert cli.main(["search", "player"]) == cli.EXIT_OK
     assert "先に python -m er_encounter_search sync" in capsys.readouterr().out
-    config = config_module.loadConfig(config_module.getConfigPath())
-    assert not config_module.resolveDbPath(config, config_module.getConfigDir()).exists()
+    assert not config_module.getDbPath().exists()
 
 
 def testSearchExcludesBotsUnlessIncluded(fake_server, monkeypatch, capsys):

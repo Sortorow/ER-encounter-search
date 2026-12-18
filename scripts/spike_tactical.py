@@ -56,11 +56,10 @@ from er_encounter_search.api.rate_limiter import TokenBucket
 from er_encounter_search.config import (
     ApiKeyNotFoundError,
     getAppRoot,
-    getConfigDir,
     getConfigPath,
+    getDbPath,
     loadConfig,
     resolveApiKey,
-    resolveDbPath,
 )
 from er_encounter_search.core.game_names import (
     DownloadSession,
@@ -409,7 +408,7 @@ def main() -> int:
 
     print(f"APIキー: {key.source}")
     print(f"保存先: {args.out}")
-    report = runSpike(client, recorder, args.out, resolveDbPath(config, getConfigDir()))
+    report = runSpike(client, recorder, args.out, getDbPath())
     report["requests"] = {
         "count": sum(recorder.status_counts.values()),
         "http_status_counts": {str(code): n for code, n in sorted(recorder.status_counts.items())},

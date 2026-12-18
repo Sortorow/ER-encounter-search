@@ -10,19 +10,32 @@
   いないため(2026-12-14 ユーザー決定)。設定ファイルにほかのモードがあれば、そのまま残す。
 - データの削除(A6): 「N 日より前の試合」か「すべての試合」を、確認してから消す。設定の保存とは
   別で、[削除...] を押して確認したときに、すぐ消す(core/data_deletion.py)。
+- 保存先(docs/PLAN.md 13章「保存先を変える機能」): 設定ファイルと DB を置くフォルダ。
+  [フォルダを開く] でエクスプローラーで開き、[変更...]、[exe と同じ場所]、[既定の場所] で変える。
+  データの削除と同じく、設定の保存とは別で、確認したときにすぐ変える(移す処理は app.py と
+  core/data_move.py)。変えた後は、入力欄を新しい保存先の設定で読み直す。
 - [ライセンス...] で、このツールと使っているソフトウェアのライセンスを出す(gui/license_dialog.py)。
 """
 
 import math
+import os
 import sqlite3
 import tkinter as tk
+import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
-from tkinter import messagebox, ttk
 
-from er_encounter_search.config import AppConfig, saveConfig
+from er_encounter_search.config import (
+    AppConfig,
+    ConfigError,
+    getConfigPath,
+    isSameDir,
+    loadConfig,
+    saveConfig,
+)
 from er_encounter_search.core.data_deletion import (
     DEFAULT_OLDER_THAN_DAYS,
     DeletionRange,
@@ -32,6 +45,14 @@ from er_encounter_search.core.data_deletion import (
     describeResult,
     describeTarget,
     parseOlderThanDays,
+)
+from er_encounter_search.core.data_move import (
+    DataDirChange,
+    DataMoveError,
+    describeChange,
+    describeMoveConfirmation,
+    describeUseExistingConfirmation,
+    hasData,
 )
 from er_encounter_search.display import API_HISTORY_DAYS, MODE_NAMES
 from er_encounter_search.gui.license_dialog import LicenseDialog
@@ -47,11 +68,18 @@ NOTE_WIDTH_CHARS = 38
 DELETION_OLDER = "older"
 DELETION_ALL = "all"
 DELETION_CONFIRM_TITLE = "データの削除"
+DATA_DIR_CONFIRM_TITLE = "保存先の変更"
+DATA_DIR_NOTE = "設定ファイル(config.json)と DB(encounters.db)を置くフォルダです"
 
 type PreviewDeletion = Callable[[DeletionRange], DeletionSummary]
 type DeleteData = Callable[[DeletionRange], DeletionSummary]
 # (題名, 本文) を受け取り、[はい] なら True を返す
 type Confirm = Callable[[str, str], bool]
+# (新しい保存先, そこにあるデータを使うか) を受け取り、保存先を変える
+type ChangeDataDir = Callable[..., DataDirChange]
+# 初めに開くフォルダを受け取り、選んだフォルダを返す(やめたら None)
+type ChooseDir = Callable[[Path], Path | None]
+type OpenFolder = Callable[[Path], None]
 
 
 class SettingsError(Exception):
@@ -68,15 +96,41 @@ class SettingsForm:
     exclude_bots: bool
 
 
+def chooseDirWithDialog(parent: tk.Misc, initial_dir: Path) -> Path | None:
+    """フォルダを選ぶダイアログを出す。やめたら None。"""
+    chosen = filedialog.askdirectory(
+        parent=parent, initialdir=str(initial_dir), title="保存先のフォルダを選ぶ", mustexist=False
+    )
+    return Path(chosen) if chosen else None
+
+
+def openFolderInExplorer(folder: Path) -> None:
+    """フォルダを、エクスプローラー(Windows 以外では既定のファイルの画面)で開く。"""
+    if hasattr(os, "startfile"):
+        os.startfile(folder)
+    else:
+        webbrowser.open(folder.as_uri())
+
+
 def formatRate(rate_per_sec: float) -> str:
     """入力欄に出すリクエスト数(1.0 は「1」、0.5 は「0.5」)。"""
     return f"{rate_per_sec:g}"
 
 
+def formOf(config: AppConfig) -> SettingsForm:
+    """その設定を画面に出したときの入力(保存していない変更があるかを比べるため)。"""
+    return SettingsForm(
+        my_nickname=config.my_nickname or "",
+        rate_text=formatRate(config.rate_per_sec),
+        selected_modes=frozenset(mode for mode in SELECTABLE_MODES if mode in config.target_modes),
+        exclude_bots=config.exclude_bots,
+    )
+
+
 def applySettingsForm(base: AppConfig, form: SettingsForm) -> AppConfig:
     """入力を確かめて、base を元にした新しい設定を返す。不正なら SettingsError。
 
-    画面にない項目(db_path、api_key_file、選べないモード)は base の値を残す。
+    画面にない項目(api_key_file、選べないモード)は base の値を残す。
     """
     nickname = form.my_nickname.strip()
     if not nickname:
@@ -112,10 +166,14 @@ def applySettingsForm(base: AppConfig, form: SettingsForm) -> AppConfig:
 class SettingsDialog:
     """設定のウィンドウ。開いている間は、元の画面を操作できない。
 
-    保存に成功したら on_saved(新しい設定) を呼んで閉じる。
+    保存に成功したら on_saved(新しい設定) を呼んで閉じる。設定は data_dir(今の保存先)に保存する。
     preview_deletion と delete_data を渡すと、データの削除の欄を出す。delete_data は、
     同期中なら SyncLockedError を、DB の操作に失敗したら sqlite3.Error か OSError を送出すること。
-    confirm は、テストで確認のダイアログを出さずに答えるためのもの。
+    change_data_dir を渡すと、保存先を変えるボタンを出す。change_data_dir(新しい保存先,
+    use_existing=…) は、同期中なら SyncLockedError を、変えられなければ DataMoveError を
+    送出すること。
+    confirm、choose_dir、open_folder は、テストで確認やフォルダのダイアログを出さずに
+    答えるためのもの。
     """
 
     def __init__(
@@ -123,17 +181,30 @@ class SettingsDialog:
         parent: tk.Misc,
         *,
         config: AppConfig,
-        config_path: Path,
-        db_path: Path | None,
+        data_dir: Path,
+        default_data_dir: Path,
+        app_dir: Path,
         api_key_status: str,
         on_saved: Callable[[AppConfig], None],
         on_closed: Callable[[], None] | None = None,
         preview_deletion: PreviewDeletion | None = None,
         delete_data: DeleteData | None = None,
+        change_data_dir: ChangeDataDir | None = None,
         confirm: Confirm | None = None,
+        choose_dir: ChooseDir | None = None,
+        open_folder: OpenFolder | None = None,
     ):
         self._config = config
-        self._config_path = config_path
+        self._data_dir = data_dir
+        self._default_data_dir = default_data_dir
+        self._app_dir = app_dir
+        self._change_data_dir = change_data_dir
+        self._choose_dir = (
+            choose_dir
+            if choose_dir is not None
+            else lambda initial: chooseDirWithDialog(self.window, initial)
+        )
+        self._open_folder = open_folder if open_folder is not None else openFolderInExplorer
         self._on_saved = on_saved
         self._on_closed = on_closed
         self._preview_deletion = preview_deletion
@@ -164,7 +235,9 @@ class SettingsDialog:
         self.deletion_target_var = tk.StringVar()
         self.deletion_message_var = tk.StringVar()
         self.delete_button: ttk.Button | None = None
-        self._buildWidgets(config, config_path, db_path, api_key_status)
+        self.data_dir_var = tk.StringVar(value=str(data_dir))
+        self.data_dir_message_var = tk.StringVar()
+        self._buildWidgets(config, api_key_status)
         if self.delete_button is not None:
             self.refreshDeletionPreview()
             for var in (self.deletion_mode_var, self.deletion_days_var):
@@ -173,9 +246,7 @@ class SettingsDialog:
         self._grab = GrabWhenVisible(window)
         self._grab.start()
 
-    def _buildWidgets(
-        self, config: AppConfig, config_path: Path, db_path: Path | None, api_key_status: str
-    ) -> None:
+    def _buildWidgets(self, config: AppConfig, api_key_status: str) -> None:
         frame = ttk.Frame(self.window, padding=12)
         frame.grid(row=0, column=0, sticky="nsew")
         note_style = "Note.TLabel"
@@ -236,17 +307,13 @@ class SettingsDialog:
 
         ttk.Separator(frame).grid(row=row, column=0, columnspan=2, sticky="ew", pady=6)
         row += 1
-        # 以下は表示だけ(APIキーは見つかった場所だけで、値は出さない)
-        for title, value in (
-            ("APIキー:", api_key_status),
-            ("設定ファイル:", str(config_path)),
-            ("DB:", "" if db_path is None else str(db_path)),
-        ):
-            label(title)
-            ttk.Label(frame, text=value, wraplength=wrap, justify="left").grid(
-                row=row, column=1, sticky="w", pady=2
-            )
-            row += 1
+        # APIキーは表示だけ(見つかった場所だけで、値は出さない)
+        label("APIキー:")
+        ttk.Label(frame, text=api_key_status, wraplength=wrap, justify="left").grid(
+            row=row, column=1, sticky="w", pady=2
+        )
+        row += 1
+        row = self._buildDataDirWidgets(frame, row, wrap, note_style)
 
         if self._preview_deletion is not None and self._delete_data is not None:
             ttk.Separator(frame).grid(row=row, column=0, columnspan=2, sticky="ew", pady=6)
@@ -267,6 +334,46 @@ class SettingsDialog:
         )
         ttk.Button(buttons, text="保存", command=self.save).grid(row=0, column=2, padx=(0, 8))
         ttk.Button(buttons, text="キャンセル", command=self.close).grid(row=0, column=3)
+
+    def _buildDataDirWidgets(self, frame: ttk.Frame, row: int, wrap: int, note_style: str) -> int:
+        """保存先の欄を置く。次に使う行の番号を返す。"""
+        ttk.Label(frame, text="保存先:").grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=2)
+        ttk.Label(frame, textvariable=self.data_dir_var, wraplength=wrap, justify="left").grid(
+            row=row, column=1, sticky="w", pady=2
+        )
+        row += 1
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=row, column=1, sticky="w", pady=(2, 0))
+        ttk.Button(buttons, text="フォルダを開く", command=self.openDataDir).grid(
+            row=0, column=0, padx=(0, 6)
+        )
+        self.data_dir_buttons: list[ttk.Button] = []
+        if self._change_data_dir is not None:
+            for column, (text, command) in enumerate(
+                (
+                    ("変更...", self.chooseDataDir),
+                    ("exe と同じ場所", self.useAppDir),
+                    ("既定の場所", self.useDefaultDir),
+                ),
+                start=1,
+            ):
+                button = ttk.Button(buttons, text=text, command=command)
+                button.grid(row=0, column=column, padx=(0, 6))
+                self.data_dir_buttons.append(button)
+            self.change_dir_button, self.app_dir_button, self.default_dir_button = (
+                self.data_dir_buttons
+            )
+            self._updateDataDirButtons()
+        row += 1
+        self.data_dir_message_label = ttk.Label(
+            frame, textvariable=self.data_dir_message_var, wraplength=wrap, justify="left"
+        )
+        self.data_dir_message_label.grid(row=row, column=1, sticky="w", pady=(2, 0))
+        row += 1
+        ttk.Label(
+            frame, text=DATA_DIR_NOTE, style=note_style, wraplength=wrap, justify="left"
+        ).grid(row=row, column=1, sticky="w", pady=(2, 6))
+        return row + 1
 
     def _buildDeletionWidgets(self, frame: ttk.Frame, row: int, wrap: int, note_style: str) -> int:
         """データの削除の欄を置く。次に使う行の番号を返す。"""
@@ -404,6 +511,109 @@ class SettingsDialog:
             title, message, parent=self.window, icon=messagebox.WARNING, default=messagebox.NO
         )
 
+    # ---- 保存先 ----
+
+    @property
+    def data_dir(self) -> Path:
+        return self._data_dir
+
+    def _updateDataDirButtons(self) -> None:
+        """今の保存先と同じ場所のボタンは、押せなくする。"""
+        if self._change_data_dir is None:
+            return
+        for button, target in (
+            (self.app_dir_button, self._app_dir),
+            (self.default_dir_button, self._default_data_dir),
+        ):
+            button.configure(state="disabled" if isSameDir(target, self._data_dir) else "normal")
+
+    def _showDataDirMessage(self, text: str, *, error: bool = False) -> None:
+        self.data_dir_message_var.set(text)
+        self.data_dir_message_label.configure(style="Error.TLabel" if error else "TLabel")
+
+    def openDataDir(self) -> None:
+        """[フォルダを開く]: 今の保存先をエクスプローラーで開く。"""
+        try:
+            self._open_folder(self._data_dir)
+        except OSError as error:
+            self._showDataDirMessage(f"フォルダを開けませんでした: {error}", error=True)
+
+    def chooseDataDir(self) -> None:
+        """[変更...]: フォルダを選んで、そこを保存先にする。"""
+        chosen = self._choose_dir(self._data_dir)
+        if chosen is not None:
+            self.requestDataDir(chosen)
+
+    def useAppDir(self) -> None:
+        """[exe と同じ場所]"""
+        self.requestDataDir(self._app_dir)
+
+    def useDefaultDir(self) -> None:
+        """[既定の場所]"""
+        self.requestDataDir(self._default_data_dir)
+
+    def requestDataDir(self, new_dir: Path) -> None:
+        """確認してから、保存先を new_dir に変える。
+
+        new_dir に設定ファイルか DB があれば、上書きせず、そのデータを使うかを聞く。
+        """
+        if self._change_data_dir is None:
+            return
+        if not new_dir.is_absolute():
+            self._showDataDirMessage(
+                f"フォルダは、ドライブから指定してください: {new_dir}", error=True
+            )
+            return
+        if isSameDir(new_dir, self._data_dir):
+            self._showDataDirMessage("今の保存先と同じフォルダです")
+            return
+        unsaved = self.form() != formOf(self._config)
+        use_existing = hasData(new_dir)
+        if use_existing:
+            message = describeUseExistingConfirmation(new_dir, unsaved=unsaved)
+        else:
+            message = describeMoveConfirmation(
+                self._data_dir, new_dir, app_dir=self._app_dir, unsaved=unsaved
+            )
+        if not self._confirm(DATA_DIR_CONFIRM_TITLE, message):
+            return
+        self._showDataDirMessage(
+            "保存先を変えています…" if use_existing else "データを移しています…"
+        )
+        # DB を写す間は画面が止まるので、先に表示を描く
+        self.window.update_idletasks()
+        try:
+            change = self._change_data_dir(new_dir, use_existing=use_existing)
+        except (SyncLockedError, DataMoveError) as error:
+            self._showDataDirMessage(str(error), error=True)
+            return
+        except (sqlite3.Error, OSError) as error:
+            self._showDataDirMessage(f"保存先を変えられませんでした: {error}", error=True)
+            return
+        self._data_dir = change.new_dir
+        self.data_dir_var.set(str(change.new_dir))
+        self._updateDataDirButtons()
+        self._reloadFields()
+        self.refreshDeletionPreview()
+        self._showDataDirMessage(
+            describeChange(change, include_dir=False), error=bool(change.remaining)
+        )
+
+    def _reloadFields(self) -> None:
+        """入力欄を、今の保存先の設定で読み直す(保存先を変えた後)。"""
+        try:
+            config = loadConfig(getConfigPath(self._data_dir))
+        except ConfigError as error:
+            self.error_var.set(str(error))
+            return
+        self._config = config
+        self.nickname_var.set(config.my_nickname or "")
+        self.rate_var.set(formatRate(config.rate_per_sec))
+        for mode, var in self.mode_vars.items():
+            var.set(mode in config.target_modes)
+        self.exclude_bots_var.set(config.exclude_bots)
+        self.error_var.set("")
+
     def openLicenses(self) -> None:
         """[ライセンス...]: ライセンスの画面を開く。もう開いていれば、前に出す。"""
         if self.license_dialog is not None:
@@ -432,7 +642,7 @@ class SettingsDialog:
             self.error_var.set(str(error))
             return
         try:
-            saveConfig(new_config, self._config_path)
+            saveConfig(new_config, getConfigPath(self._data_dir))
         except OSError as error:
             self.error_var.set(f"設定を保存できませんでした: {error}")
             return

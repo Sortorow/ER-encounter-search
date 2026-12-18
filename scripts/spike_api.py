@@ -36,11 +36,10 @@ from er_encounter_search.api.errors import ApiError
 from er_encounter_search.api.rate_limiter import TokenBucket
 from er_encounter_search.config import (
     getAppRoot,
-    getConfigDir,
     getConfigPath,
+    getDbPath,
     loadConfig,
     resolveApiKey,
-    resolveDbPath,
 )
 
 MODE_NORMAL = 2
@@ -240,7 +239,7 @@ def main() -> int:
 
     recorder = RecordingTransport(RequestsTransport(), args.out)
     client = ErApiClient(key.value, TokenBucket(rate_per_sec=config.rate_per_sec), recorder)
-    db_path = resolveDbPath(config, getConfigDir())
+    db_path = getDbPath()
 
     print(f"APIキー: {key.source}")
     print(f"保存先: {args.out}(他プレイヤーのニックネームを含むので、共有しないでください)")

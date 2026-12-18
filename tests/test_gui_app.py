@@ -15,7 +15,13 @@ import pytest
 
 from er_encounter_search import config as config_module
 from er_encounter_search.api.client import TransportResponse
-from er_encounter_search.config import AppConfig, getConfigPath, loadConfig, saveConfig
+from er_encounter_search.config import (
+    AppConfig,
+    getConfigPath,
+    getDataDir,
+    loadConfig,
+    saveConfig,
+)
 from er_encounter_search.core.my_games_sync import MyGamesProgress
 from er_encounter_search.gui.app import NICKNAME_MISSING_MESSAGE, EncounterApp
 from er_encounter_search.gui.search_tab import (
@@ -109,7 +115,7 @@ class Harness:
             client_factory=clientFactory,
             session_factory=lambda: self.downloads,
             now=now if now is not None else (lambda: nowDatetime() + now_offset),
-            confirm_deletion=confirm,
+            confirm=confirm,
         )
 
     def openSettings(self):
@@ -168,14 +174,18 @@ class Harness:
 
 
 def widgetTexts(widget: tk.Misc) -> list[str]:
-    """ウィンドウの中のラベルの文字と入力欄の中身を、すべて集める。"""
+    """ウィンドウの中のラベルの文字と入力欄の中身を、すべて集める。
+
+    textvariable で文字を出すラベルは、その変数の中身を集める。
+    """
     texts = []
     for child in widget.winfo_children():
         if isinstance(child, ttk.Entry):
             texts.append(child.get())
         else:
             try:
-                texts.append(str(child.cget("text")))
+                variable = str(child.cget("textvariable"))
+                texts.append(str(child.getvar(variable)) if variable else str(child.cget("text")))
             except tk.TclError:
                 pass  # text を持たない部品(Frame など)
         texts.extend(widgetTexts(child))
@@ -565,7 +575,9 @@ def testSettingsShowWhereTheKeyIsButNeverItsValue(configured, tk_root):
 
     texts = widgetTexts(dialog.window)
     assert "見つかりました(環境変数 ER_API_KEY)" in texts
-    assert str(getConfigPath()) in texts
+    # 保存先のフォルダ(設定ファイルと DB を置く)
+    assert str(getDataDir()) in texts
+    assert "設定ファイル(config.json)と DB(encounters.db)を置くフォルダです" in texts
     assert not any(SECRET in text for text in texts)
     # 今の設定が入っている
     assert dialog.nickname_var.get() == FIXTURE_MY_NICKNAME

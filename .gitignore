@@ -7,6 +7,9 @@ samples/
 *.db
 *.db-wal
 *.db-shm
+*.db.sync.lock
+# ソースから動かして、保存先を「exe と同じ場所」にしたとき(リポジトリのルート)の設定ファイル
+/config.json
 
 # Python
 .venv/

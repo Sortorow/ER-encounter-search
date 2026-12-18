@@ -36,11 +36,10 @@ from er_encounter_search.api.rate_limiter import TokenBucket
 from er_encounter_search.config import (
     ApiKeyNotFoundError,
     getAppRoot,
-    getConfigDir,
     getConfigPath,
+    getDbPath,
     loadConfig,
     resolveApiKey,
-    resolveDbPath,
 )
 
 DEFAULT_LANGUAGE = "Japanese"
@@ -284,7 +283,7 @@ def main() -> int:
         return 2
     args.out.mkdir(parents=True, exist_ok=True)
     client = ErApiClient(key.value, TokenBucket(rate_per_sec=config.rate_per_sec))
-    db_path = resolveDbPath(config, getConfigDir())
+    db_path = getDbPath()
 
     print(f"APIキー: {key.source}")
     report: dict[str, Any] = {"language": args.language}

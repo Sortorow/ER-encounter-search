@@ -5,6 +5,7 @@
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -13,13 +14,19 @@ from er_encounter_search.config import (
     ApiKeyNotFoundError,
     AppConfig,
     ConfigError,
+    DataDirMissingError,
     describeApiKeyStatus,
     getAppRoot,
-    getConfigDir,
+    getConfigPath,
+    getDataDir,
+    getDbPath,
+    getDefaultDataDir,
+    getLocationPath,
+    isSameDir,
     loadConfig,
     resolveApiKey,
-    resolveDbPath,
     saveConfig,
+    saveDataDir,
 )
 
 
@@ -92,14 +99,79 @@ def testLoadConfigRejectsInvalid(tmp_path, content):
         loadConfig(path)
 
 
-def testConfigDirUsesAppdata(tmp_path):
-    assert getConfigDir({"APPDATA": str(tmp_path)}) == tmp_path / "er_encounter_search"
+def testDefaultDataDirUsesAppdata(tmp_path):
+    assert getDefaultDataDir({"APPDATA": str(tmp_path)}) == tmp_path / "er_encounter_search"
 
 
-def testResolveDbPathDefaultAndOverride(tmp_path):
-    assert resolveDbPath(AppConfig(), tmp_path) == tmp_path / "encounters.db"
-    custom = tmp_path / "x.db"
-    assert resolveDbPath(AppConfig(db_path=str(custom)), tmp_path) == custom
+def testDataDirIsDefaultUntilChanged(tmp_path):
+    default = tmp_path / "default"
+    assert getDataDir(default) == default
+    assert getConfigPath(default) == default / "config.json"
+    assert getDbPath(default) == default / "encounters.db"
+    assert not getLocationPath(default).exists()
+
+
+def testSavedDataDirIsUsedAndDefaultRemovesTheRecord(tmp_path):
+    default = tmp_path / "default"
+    custom = tmp_path / "custom"
+    custom.mkdir()
+
+    saveDataDir(custom, default)
+    assert getDataDir(default) == custom
+    recorded = json.loads(getLocationPath(default).read_text(encoding="utf-8"))
+    assert recorded == {"data_dir": str(custom)}
+
+    # 既定の場所に戻すと、記録を消す(大文字と小文字の違いは同じフォルダとみなす)
+    saveDataDir(Path(str(default).upper()) if sys.platform == "win32" else default, default)
+    assert not getLocationPath(default).exists()
+    assert getDataDir(default) == default
+
+
+def testMissingDataDirIsAnError(tmp_path):
+    default = tmp_path / "default"
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    saveDataDir(gone, default)
+    gone.rmdir()
+    with pytest.raises(DataDirMissingError) as caught:
+        getDataDir(default)
+    assert caught.value.data_dir == gone
+    assert str(gone) in str(caught.value)
+    # 設定ファイルの誤りとして扱う(CLI と画面の既存のエラー処理で出せるように)
+    assert isinstance(caught.value, ConfigError)
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["{broken", "[]", '{"data_dir": 1}', '{"data_dir": "relative/dir"}', "{}"],
+)
+def testBrokenLocationRecordIsAnError(tmp_path, content):
+    default = tmp_path / "default"
+    default.mkdir()
+    getLocationPath(default).write_text(content, encoding="utf-8")
+    with pytest.raises(ConfigError, match="保存先の記録"):
+        getDataDir(default)
+
+
+def testIsSameDir(tmp_path):
+    assert isSameDir(tmp_path / "a", tmp_path / "a" / ".." / "a")
+    assert not isSameDir(tmp_path / "a", tmp_path / "b")
+    if sys.platform == "win32":
+        assert isSameDir(tmp_path / "a", Path(str(tmp_path / "a").upper()))
+
+
+def testOldDbPathSettingIsRejected(tmp_path):
+    # 以前の db_path(DB だけを別の場所に置く設定)に値があれば、黙って別の DB で始めない
+    path = tmp_path / "config.json"
+    path.write_text('{"my_nickname": "Me", "db_path": "D:/other/encounters.db"}', encoding="utf-8")
+    with pytest.raises(ConfigError, match="db_path は使えなくなりました"):
+        loadConfig(path)
+    # 値が null なら(以前に保存した設定ファイル)、そのまま読む。保存し直すと消える
+    path.write_text('{"my_nickname": "Me", "db_path": null}', encoding="utf-8")
+    config = loadConfig(path)
+    assert config.my_nickname == "Me"
+    saveConfig(config, path)
+    assert "db_path" not in json.loads(path.read_text(encoding="utf-8"))
 
 
 def testApiKeyFromEnvHasPriority(tmp_path):

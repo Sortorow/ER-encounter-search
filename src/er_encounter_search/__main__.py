@@ -29,11 +29,11 @@ from er_encounter_search.config import (
     AppConfig,
     ConfigError,
     describeApiKeyStatus,
-    getConfigDir,
     getConfigPath,
+    getDataDir,
+    getDbPath,
     loadConfig,
     resolveApiKey,
-    resolveDbPath,
     saveConfig,
 )
 from er_encounter_search.core.data_deletion import (
@@ -107,7 +107,8 @@ def createDownloadSession() -> requests.Session:
 
 
 def runConfig(args: argparse.Namespace) -> int:
-    config_path = getConfigPath()
+    data_dir = getDataDir()
+    config_path = getConfigPath(data_dir)
     config = loadConfig(config_path)
     changed = False
     if args.my_nickname is not None:
@@ -126,12 +127,13 @@ def runConfig(args: argparse.Namespace) -> int:
         saveConfig(config, config_path)
         print(f"設定を保存しました: {config_path}")
 
+    print(f"保存先      : {data_dir}(画面の [設定] で変えられます)")
     print(f"設定ファイル: {config_path}")
     print(f"  my_nickname : {config.my_nickname or '(未設定)'}")
     print(f"  rate_per_sec: {config.rate_per_sec}")
     print(f"  target_modes: {config.target_modes}")
     print(f"  exclude_bots: {'on' if config.exclude_bots else 'off'}(検索結果から bot を除く)")
-    print(f"  DB          : {resolveDbPath(config, getConfigDir())}")
+    print(f"  DB          : {getDbPath(data_dir)}")
     print(f"  APIキー     : {describeApiKeyStatus(config)}")
     return EXIT_OK
 
@@ -197,7 +199,7 @@ def runSyncMyGames(args: argparse.Namespace) -> int:
     print(f"APIキー: {key.source}")
 
     client = createClient(key.value, config.rate_per_sec)
-    db_path = resolveDbPath(config, getConfigDir())
+    db_path = getDbPath()
     # 画面や別の CLI と同時に同期しない(合わせて毎秒の上限を超えないように)
     with acquireSyncLock(db_path):
         conn = openDb(db_path)
@@ -224,7 +226,7 @@ def runSync(args: argparse.Namespace) -> int:
     print(f"APIキー: {key.source}")
 
     client = createClient(key.value, config.rate_per_sec)
-    db_path = resolveDbPath(config, getConfigDir())
+    db_path = getDbPath()
     # 画面や別の CLI と同時に同期しない(合わせて毎秒の上限を超えないように)
     with acquireSyncLock(db_path):
         conn = openDb(db_path)
@@ -318,7 +320,7 @@ def runSearch(args: argparse.Namespace) -> int:
         return EXIT_CONFIG_ERROR
     config = loadConfig(getConfigPath())
     exclude_bots = config.exclude_bots and not args.include_bots
-    db_path = resolveDbPath(config, getConfigDir())
+    db_path = getDbPath()
     no_data_message = (
         "参加者のデータがありません。先に python -m er_encounter_search sync を実行してください"
     )
@@ -376,8 +378,9 @@ def runDeleteData(args: argparse.Namespace) -> int:
     except DeletionRangeError as error:
         print(error, file=sys.stderr)
         return EXIT_CONFIG_ERROR
-    config = loadConfig(getConfigPath())
-    db_path = resolveDbPath(config, getConfigDir())
+    # 設定ファイルが不正なら(以前の db_path が書いてあるなど)、別の DB を消さないように止める
+    loadConfig(getConfigPath())
+    db_path = getDbPath()
     if not db_path.exists():
         # 空の DB を作らない
         print("削除するデータがありません")

@@ -18,7 +18,9 @@
 - キャンセル: 同期の区切り(ページや試合の合間)で止まる。中断しても、次の同期で続きから取得する。
 - 同期中にウィンドウを閉じると、キャンセルして、同期が止まってから閉じる。
 - 設定: [設定] で設定のウィンドウ(settings_dialog.py)を開く。同期中は開けない。
-  データの削除も、設定のウィンドウから行う(同期のロックを取ってから消す)。
+  データの削除と保存先の変更も、設定のウィンドウから行う(同期のロックを取ってから行う)。
+- 保存先(PLAN.md 13章「保存先を変える機能」): 起動したときに、記録した保存先のフォルダが
+  なければ、既定の場所に戻して始めるかを聞く(黙って空の DB を作らない)。
 - 最終同期から80日を超えたら、同期を促す警告を出す(API は直近90日分しか返さないため)。
 - 同期は、別の画面や CLI と同時には行わない(store/sync_lock.py。A5-1)。
 - 画面の処理中の想定外のエラーは、状態の欄に出す(exe には端末がないため。A5-1)。
@@ -34,23 +36,27 @@ from contextlib import AbstractContextManager
 from datetime import datetime
 from pathlib import Path
 from tkinter import font as tkfont
-from tkinter import ttk
+from tkinter import messagebox, ttk
 from types import TracebackType
 
 import requests
 
+from er_encounter_search import config as config_module
 from er_encounter_search.api.client import ErApiClient
 from er_encounter_search.api.rate_limiter import TokenBucket
 from er_encounter_search.config import (
     ApiKeyNotFoundError,
     AppConfig,
     ConfigError,
+    DataDirMissingError,
     describeApiKeyStatus,
-    getConfigDir,
     getConfigPath,
+    getDataDir,
+    getDbPath,
+    getDefaultDataDir,
     loadConfig,
     resolveApiKey,
-    resolveDbPath,
+    saveDataDir,
 )
 from er_encounter_search.core.data_deletion import (
     DeletionRange,
@@ -58,6 +64,13 @@ from er_encounter_search.core.data_deletion import (
     deleteData,
     describeResult,
     previewDeletion,
+)
+from er_encounter_search.core.data_move import (
+    DataDirChange,
+    DataMoveError,
+    copyData,
+    describeChange,
+    removeData,
 )
 from er_encounter_search.core.encounter_sync import EncounterProgress
 from er_encounter_search.core.game_names import NAMES_UPDATED, DownloadSession
@@ -123,6 +136,23 @@ SYNC_ACTIONS = {
 
 # CLI の文面(sync_all.NICKNAME_MISSING_MESSAGE)はコマンドを案内するので、画面では [設定] を案内する
 NICKNAME_MISSING_MESSAGE = "自分のニックネームが未設定です。[設定] で設定してください"
+MISSING_DATA_DIR_TITLE = "保存先が見つかりません"
+
+
+def describeMissingDataDir(data_dir: Path, default_dir: Path) -> str:
+    """起動したときに、記録した保存先がないときの確認の文。"""
+    return "\n".join(
+        [
+            f"保存先のフォルダが見つかりません: {data_dir}",
+            "",
+            "外付けのドライブなどにあるなら、[いいえ] を押して、つないでから起動し直してください。",
+            "",
+            f"[はい] を押すと、保存先を既定の場所({default_dir})に戻して始めます。"
+            "見つからないフォルダのデータは消しません。後でそのフォルダを保存先に選べば、"
+            "またそのデータを使えます。",
+        ]
+    )
+
 
 type ClientFactory = Callable[[str, TokenBucket], ErApiClient]
 type SessionFactory = Callable[[], AbstractContextManager[DownloadSession]]
@@ -136,7 +166,10 @@ class EncounterApp:
     """検索と同期の画面。root(tk.Tk)の中に部品を並べる。
 
     テストでは client_factory と session_factory を偽物にして、実際の API を呼ばずに動かす。
-    confirm_deletion は、データの削除の確認に答える関数(テストで、ダイアログを出さないため)。
+    confirm は、確認(データの削除、保存先の変更、起動したときに保存先がない)に答える関数
+    (テストで、ダイアログを出さないため)。None なら確認のダイアログを出す。
+    choose_dir と open_folder は、設定のウィンドウの保存先のフォルダを選ぶ関数と、
+    エクスプローラーで開く関数(テストで差し替える)。
     """
 
     def __init__(
@@ -146,16 +179,21 @@ class EncounterApp:
         client_factory: ClientFactory = defaultClientFactory,
         session_factory: SessionFactory = requests.Session,
         now: Callable[[], datetime] = nowDatetime,
-        confirm_deletion: Callable[[str, str], bool] | None = None,
+        confirm: Callable[[str, str], bool] | None = None,
+        choose_dir: Callable[[Path], Path | None] | None = None,
+        open_folder: Callable[[Path], None] | None = None,
     ):
         self.root = root
         self._client_factory = client_factory
         self._session_factory = session_factory
         self._now = now
-        # None なら、設定のウィンドウが確認のダイアログを出す。テストでは答えを決めておく
-        self._confirm_deletion = confirm_deletion
+        # None なら、確認のダイアログを出す。テストでは答えを決めておく
+        self._confirm = confirm
+        self._choose_dir = choose_dir
+        self._open_folder = open_folder
         self.config = AppConfig()
         self.conn: sqlite3.Connection | None = None
+        self.data_dir: Path | None = None
         self.db_path: Path | None = None
         self.destroyed = False
         self._worker: SyncWorker | None = None
@@ -284,11 +322,15 @@ class EncounterApp:
             # ウィンドウを閉じる途中など、表示できないときは諦める
             pass
 
-    def _openDatabase(self) -> None:
-        """画面のスレッド用の DB 接続を開く。同期のスレッドは、自分で別の接続を開く。"""
+    def _openDatabase(self, *, ask_missing: bool = True) -> None:
+        """画面のスレッド用の DB 接続を、今の保存先で開く。同期のスレッドは、自分で別の接続を開く。
+
+        ask_missing: 記録した保存先がないときに、既定の場所に戻して始めるかを聞くか。
+        """
         try:
-            self.config = loadConfig(getConfigPath())
-            self.db_path = resolveDbPath(self.config, getConfigDir())
+            self.data_dir = self._resolveDataDir(ask_missing=ask_missing)
+            self.config = loadConfig(getConfigPath(self.data_dir))
+            self.db_path = getDbPath(self.data_dir)
             self.conn = openDb(self.db_path)
         except (ConfigError, SchemaVersionError, sqlite3.Error, OSError) as error:
             self.conn = None
@@ -298,6 +340,27 @@ class EncounterApp:
             self._setSyncButtons("disabled")
             self.settings_button.configure(state="disabled")
             self._setStatus(f"起動できませんでした: {error}", error=True)
+
+    def _resolveDataDir(self, *, ask_missing: bool) -> Path:
+        try:
+            return getDataDir()
+        except DataDirMissingError as error:
+            default_dir = getDefaultDataDir()
+            message = describeMissingDataDir(error.data_dir, default_dir)
+            if not ask_missing or not self._ask(MISSING_DATA_DIR_TITLE, message):
+                raise
+            saveDataDir(default_dir)
+            return getDataDir()
+
+    def _ask(self, title: str, message: str) -> bool:
+        if self._confirm is not None:
+            return self._confirm(title, message)
+        return messagebox.askyesno(title, message, parent=self.root, icon=messagebox.WARNING)
+
+    def _closeDatabase(self) -> None:
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
 
     # ---- 表示の更新 ----
 
@@ -373,23 +436,30 @@ class EncounterApp:
         """設定のウィンドウを開く。同期中は開かない(同期は始めたときの設定で動いているため)。"""
         if self._worker is not None or self.settings_dialog is not None or self._closing:
             return
+        if self.data_dir is None:
+            return
         try:
-            config = loadConfig(getConfigPath())
+            config = loadConfig(getConfigPath(self.data_dir))
         except ConfigError as error:
             self._setStatus(describeSyncError(error), error=True)
             return
         self.settings_dialog = SettingsDialog(
             self.root,
             config=config,
-            config_path=getConfigPath(),
-            db_path=self.db_path,
+            data_dir=self.data_dir,
+            default_data_dir=getDefaultDataDir(),
+            # テストで差し替えられるように、モジュールから引く
+            app_dir=config_module.getAppRoot(),
             # キーの値は渡さない。見つかった場所の説明だけ
             api_key_status=describeApiKeyStatus(config),
             on_saved=self._onSettingsSaved,
             on_closed=self._onSettingsClosed,
             preview_deletion=self._previewDeletion,
             delete_data=self._deleteData,
-            confirm=self._confirm_deletion,
+            change_data_dir=self._changeDataDir,
+            confirm=self._confirm,
+            choose_dir=self._choose_dir,
+            open_folder=self._open_folder,
         )
 
     def _onSettingsSaved(self, config: AppConfig) -> None:
@@ -425,6 +495,37 @@ class EncounterApp:
         self._setStatus(describeResult(summary))
         self.refreshAll()
         return summary
+
+    # ---- 保存先の変更(設定のウィンドウから呼ぶ) ----
+
+    def _changeDataDir(self, new_dir: Path, *, use_existing: bool) -> DataDirChange:
+        """保存先を new_dir に変え、DB を開き直す(PLAN.md 13章「保存先を変える機能」)。
+
+        use_existing なら、new_dir にあるデータを使う(今のデータは移さず、残す)。そうでなければ、
+        今のデータを new_dir に写し、保存先を書き換えてから、元のフォルダのファイルを消す。
+        同期と同時には行わない。別の画面か CLI が同期していれば SyncLockedError、移せなければ
+        DataMoveError を送出する(どちらも、保存先は元のまま)。
+        """
+        if self.data_dir is None or self.db_path is None:
+            raise DataMoveError("保存先を開いていません")
+        old_dir = self.data_dir
+        with acquireSyncLock(self.db_path):
+            if not use_existing:
+                copyData(old_dir, new_dir)
+            try:
+                saveDataDir(new_dir)
+            except OSError as error:
+                if not use_existing:
+                    removeData(new_dir)
+                raise DataMoveError(f"保存先を記録できませんでした: {error}") from error
+            self._closeDatabase()
+        self._openDatabase(ask_missing=False)
+        remaining = () if use_existing else removeData(old_dir)
+        change = DataDirChange(new_dir=new_dir, moved=not use_existing, remaining=remaining)
+        if self.conn is not None:
+            self._setStatus(describeChange(change), error=bool(remaining))
+        self.refreshAll()
+        return change
 
     # ---- 同期 ----
 
@@ -463,7 +564,7 @@ class EncounterApp:
         ):
             return
         try:
-            config = loadConfig(getConfigPath())
+            config = loadConfig(getConfigPath(self.data_dir))
             if not config.my_nickname:
                 self._setStatus(NICKNAME_MISSING_MESSAGE, error=True)
                 return
