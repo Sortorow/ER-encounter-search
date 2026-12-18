@@ -19,7 +19,7 @@ STATS = {
     "tacticalSkillGroup": 10,
     "tacticalSkillLevel": 2,
     "traitSecondSub": [7000003],
-    # キーの数の順に並べる(1、2、3、4、5、6、10)
+    # キーの数の順に並べる(1、2、3、4、5、6、10)。百の位の 1 は T(パッシブ)、2〜5 は Q〜R
     "skillOrderInfo": {
         "1": 1099100,
         "2": 1099200,
@@ -75,18 +75,18 @@ def testDescribeNormalGame():
         ["戦闘", "その他"],
         ["防御と回復"],
     ]
-    assert described.weapon == "武器A Lv20"
-    assert described.tactical == "戦術A Lv2"
+    assert described.build.weapon == "武器A Lv20"
+    assert described.build.tactical == "戦術A Lv2"
     # 名前がない番号は、番号のまま出す
-    assert described.equipment == (
+    assert described.build.equipment == (
         ("武器", "道具A"),
         ("胴", "道具B"),
         ("頭", "203303"),
         ("腕", "204404"),
         ("脚", "205505"),
     )
-    assert described.traits == "特性A(コア) / 特性B、特性C / 7000003"
-    assert described.skills == "Q W E D T ? R"
+    assert described.build.traits == "特性A(コア) / 特性B、特性C / 7000003"
+    assert described.build.skills == "T Q W D R ? E"
 
 
 def testRankGameAddsRpToOtherGroup():
@@ -103,10 +103,12 @@ def testMissingValuesAreDashes():
     described = view.describeOwnStats({}, matching_mode=RANK, names=NAMES)
     for block in blocksOf(described):
         assert {value for _label, value in block.rows} == {"—"}, block.title
-    assert (described.weapon, described.tactical) == ("—", "—")
-    assert described.equipment == tuple((label, "—") for label in ("武器", "胴", "頭", "腕", "脚"))
-    assert described.traits == "— / — / —"
-    assert described.skills == "—"
+    assert (described.build.weapon, described.build.tactical) == ("—", "—")
+    assert described.build.equipment == tuple(
+        (label, "—") for label in ("武器", "胴", "頭", "腕", "脚")
+    )
+    assert described.build.traits == "— / — / —"
+    assert described.build.skills == "—"
 
 
 def testValuesOfUnexpectedTypesAreDashes():
@@ -124,10 +126,19 @@ def testValuesOfUnexpectedTypesAreDashes():
     assert rows["キル"] == "—"
     assert rows["生存時間"] == "—"
     assert rows["与えたCC時間(秒)"] == "—"
-    assert described.weapon == "—"
-    assert {name for _slot, name in described.equipment} == {"—"}
-    assert described.traits == "— / — / —"
-    assert described.skills == "?"
+    assert described.build.weapon == "—"
+    assert {name for _slot, name in described.build.equipment} == {"—"}
+    assert described.build.traits == "— / — / —"
+    assert described.build.skills == "?"
+
+
+def testDescribeBuildGivesCoreTraitAlone():
+    # ビルドのタブの表は、コアの特性の名前だけを出す(サブは下の欄)
+    described = view.describeBuild(STATS, names=NAMES)
+    assert described.core_trait == "特性A"
+    assert described == view.describeOwnStats(STATS, matching_mode=RANK, names=NAMES).build
+    assert view.describeBuild({"traitFirstCore": 7999999}, names=NAMES).core_trait == "7999999"
+    assert view.describeBuild({"traitFirstCore": "7000000"}, names=NAMES).core_trait == "—"
 
 
 def testNoStatsGivesNone():
@@ -158,7 +169,9 @@ def testFormatters():
 
 
 def testSkillLetters():
-    assert [view.skillLetter(code) for code in (1001100, 1088500, 3025000)] == ["Q", "T", "D"]
+    # 百の位の 1〜5 が T(パッシブ)、Q、W、E、R。武器のスキル(30YY000)は D
+    codes = (1001100, 1001200, 1001300, 1001400, 1088500, 3025000)
+    assert [view.skillLetter(code) for code in codes] == ["T", "Q", "W", "E", "R", "D"]
     for code in (1001600, 1001150, 3025100, 2001100, None, "1001100", True):
         assert view.skillLetter(code) == "?"
 

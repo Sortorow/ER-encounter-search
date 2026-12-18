@@ -6,6 +6,7 @@
     (API は呼ばない)。試合を開くと、試合の履歴のタブに移る。
   - 試合の履歴(history_tab.py): 自分の試合の一覧と、選んだ試合の参加者。
   - 成績(stats_tab.py): 切り口(キャラ、時間帯、曜日など)ごとの、自分の順位の集計。
+  - ビルド(build_tab.py): 選んだキャラの試合ごとのビルド。試合を開くと、試合の履歴のタブに移る。
   - タブの中身は、開いたときと、同期が終わったときに読み直す。開いていないタブは読まない
     (開いたときに読むので)。
 - 取得のボタンは2つ(PLAN.md 13章「データ削除機能で決めたこと」)。
@@ -78,6 +79,8 @@ from er_encounter_search.display import (
     formatDuration,
     formatElapsed,
 )
+from er_encounter_search.gui.build_tab import TAB_TITLE as BUILD_TAB_TITLE
+from er_encounter_search.gui.build_tab import BuildTab
 from er_encounter_search.gui.history_tab import TAB_TITLE as HISTORY_TAB_TITLE
 from er_encounter_search.gui.history_tab import HistoryTab
 from er_encounter_search.gui.search_tab import TAB_TITLE as SEARCH_TAB_TITLE
@@ -232,10 +235,23 @@ class EncounterApp:
             get_config=lambda: self.config,
             now=lambda: self._now(),
         )
-        self._tabs: tuple[Tab, ...] = (self.search_tab, self.history_tab, self.stats_tab)
+        self.build_tab = BuildTab(
+            self.notebook,
+            get_conn=lambda: self.conn,
+            get_config=lambda: self.config,
+            now=lambda: self._now(),
+            on_open_game=lambda game_id: self.openGameInHistory(game_id, own_stats=True),
+        )
+        self._tabs: tuple[Tab, ...] = (
+            self.search_tab,
+            self.history_tab,
+            self.stats_tab,
+            self.build_tab,
+        )
         self.notebook.add(self.search_tab.frame, text=SEARCH_TAB_TITLE)
         self.notebook.add(self.history_tab.frame, text=HISTORY_TAB_TITLE)
         self.notebook.add(self.stats_tab.frame, text=STATS_TAB_TITLE)
+        self.notebook.add(self.build_tab.frame, text=BUILD_TAB_TITLE)
         self.notebook.bind("<<NotebookTabChanged>>", self.onTabChanged)
 
         # 下段: 進捗バー、状態、キャンセル
@@ -294,6 +310,7 @@ class EncounterApp:
             self.search_tab.disable()
             self.history_tab.disable()
             self.stats_tab.disable()
+            self.build_tab.disable()
             self._setSyncButtons("disabled")
             self.settings_button.configure(state="disabled")
             self._setStatus(f"起動できませんでした: {error}", error=True)
@@ -351,14 +368,17 @@ class EncounterApp:
         if self._currentTab() is not self._shown_tab:
             self.refreshCurrentTab()
 
-    def openGameInHistory(self, game_id: int) -> None:
-        """プレイヤー検索のタブで選んだ試合を、試合の履歴のタブで開く。"""
+    def openGameInHistory(self, game_id: int, *, own_stats: bool = False) -> None:
+        """プレイヤー検索やビルドのタブで選んだ試合を、試合の履歴のタブで開く。
+
+        own_stats なら右のタブを「自分の成績」に、そうでなければ「参加者」にする。
+        """
         if self.conn is None:
             return
         self.notebook.select(self.history_tab.frame)
         # showGame が読み直すので、タブの切り替えのイベントでは読み直さない
         self._shown_tab = self.history_tab
-        if not self.history_tab.showGame(game_id):
+        if not self.history_tab.showGame(game_id, own_stats=own_stats):
             self._setStatus("その試合は見つかりませんでした(削除した後かもしれません)", error=True)
 
     def _tickClock(self) -> None:

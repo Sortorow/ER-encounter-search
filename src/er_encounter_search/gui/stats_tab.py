@@ -41,7 +41,9 @@ from er_encounter_search.core.stats_local import (
 from er_encounter_search.display import formatCharacter, formatParty
 from er_encounter_search.gui.widgets import (
     DEFAULT_PERIOD_FILTER,
+    DEFAULT_RANKED_MODE_FILTER,
     PERIOD_FILTERS,
+    RANKED_MODE_FILTERS,
     HeadingSorter,
     makeChoiceCombo,
     makeTree,
@@ -64,12 +66,8 @@ VIEW_FILTERS = (
 )
 DEFAULT_VIEW_FILTER = "自分のキャラ"
 # モード: Cobalt は集計しないので選べない(PLAN_STATS.md 3.2節)
-MODE_FILTERS: tuple[tuple[str, tuple[int, ...]], ...] = (
-    ("Normal と Rank", (2, 3)),
-    ("Normal", (2,)),
-    ("Rank", (3,)),
-)
-DEFAULT_MODE_FILTER = "Normal と Rank"
+MODE_FILTERS = RANKED_MODE_FILTERS
+DEFAULT_MODE_FILTER = DEFAULT_RANKED_MODE_FILTER
 # 「5試合以上だけ」の試合数
 MIN_GAMES = 5
 

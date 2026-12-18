@@ -15,8 +15,10 @@ TREE_HEIGHT_ROWS = 14
 
 # 表の列: (列の名前, 見出し, 幅を決めるための見本の文字列, 寄せ)
 type ColumnSpec = tuple[str, str, str, str]
+# 読み取り専用の文字の欄の1行: (行のタグ, [(文字, 文字のタグ)])。行のタグでタブの位置などを決める
+type TextLine = tuple[str, list[tuple[str, tuple[str, ...]]]]
 
-# 期間の絞り込み(試合の履歴と成績で共通): (表示, 日数。None なら全部)
+# 期間の絞り込み(試合の履歴、成績、ビルドで共通): (表示, 日数。None なら全部)
 PERIOD_FILTERS: tuple[tuple[str, int | None], ...] = (
     ("直近7日", 7),
     ("直近30日", 30),
@@ -25,6 +27,18 @@ PERIOD_FILTERS: tuple[tuple[str, int | None], ...] = (
 )
 DEFAULT_PERIOD_FILTER = "直近90日"
 ALL_FILTER = "すべて"
+# 順位を数えるタブ(成績、ビルド)のモードの絞り込み: (表示, モードの番号の組)。
+# Cobalt は順位の意味が違うので選べない(PLAN_STATS.md 3.2節)
+RANKED_MODE_FILTERS: tuple[tuple[str, tuple[int, ...]], ...] = (
+    ("Normal と Rank", (2, 3)),
+    ("Normal", (2,)),
+    ("Rank", (3,)),
+)
+DEFAULT_RANKED_MODE_FILTER = "Normal と Rank"
+
+# 読み取り専用の文字の欄の、呼び名の色と、呼び名のタグ
+LABEL_COLOR = "#555555"
+TAG_LABEL = "label"
 
 
 class Tab(Protocol):
@@ -41,8 +55,12 @@ def makeTree(
     *,
     row: int,
     stretch: set[str],
+    height: int = TREE_HEIGHT_ROWS,
 ) -> ttk.Treeview:
-    """見出し付きの表と縦のスクロールバーを置く。列の幅は文字の大きさから決める。"""
+    """見出し付きの表と縦のスクロールバーを置く。列の幅は文字の大きさから決める。
+
+    height は、表が求める行の数。置いた場所が広ければ、それに合わせて広がる。
+    """
     parent.columnconfigure(0, weight=1)
     parent.rowconfigure(row, weight=1)
     tree = ttk.Treeview(
@@ -50,7 +68,7 @@ def makeTree(
         columns=[name for name, *_ in columns],
         show="headings",
         selectmode="browse",
-        height=TREE_HEIGHT_ROWS,
+        height=height,
     )
     body_font = tkfont.nametofont("TkDefaultFont")
     heading_font = tkfont.nametofont("TkHeadingFont")
@@ -88,6 +106,42 @@ def makeChoiceCombo(
     combo.grid(row=0, column=column)
     combo.bind("<<ComboboxSelected>>", lambda _event: on_select())
     return combo
+
+
+def makeReadOnlyText(parent: ttk.Frame, *, height: int) -> tk.Text:
+    """文字を選んで写せる、読み取り専用の文字の欄(行の数は height で固定)。
+
+    幅は置いた場所に合わせて広げる(文字数でウィンドウの幅を決めないため)。
+    呼び名のタグ(TAG_LABEL)は灰色にする。書き込みは setTextLines で行う。
+    """
+    body_font = tkfont.nametofont("TkDefaultFont")
+    text = tk.Text(
+        parent,
+        height=height,
+        width=1,
+        wrap="char",
+        font=body_font,
+        relief="flat",
+        borderwidth=0,
+        highlightthickness=0,
+        background=ttk.Style().lookup("TFrame", "background") or "SystemButtonFace",
+        cursor="arrow",
+    )
+    text.tag_configure(TAG_LABEL, foreground=LABEL_COLOR)
+    text.configure(state="disabled")
+    return text
+
+
+def setTextLines(text: tk.Text, lines: list[TextLine]) -> None:
+    """読み取り専用の文字の欄の中身を、lines に入れ替える。"""
+    text.configure(state="normal")
+    text.delete("1.0", "end")
+    for index, (line_tag, segments) in enumerate(lines):
+        if index:
+            text.insert("end", "\n")
+        for content, tags in segments:
+            text.insert("end", content, (*tags, line_tag) if line_tag else tags)
+    text.configure(state="disabled")
 
 
 def sinceForPeriod(label: str, now: datetime) -> str | None:

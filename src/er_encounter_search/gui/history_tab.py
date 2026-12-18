@@ -6,7 +6,8 @@
   - 自分の成績: 数字の表とビルド(PLAN_STATS.md 4.5節)。参加者を取得していない試合でも出す
     (成績は試合一覧から取っているため)。
   - 右のタブは、試合を選び直しても、選んでいたものを保つ。プレイヤー検索のタブから試合を開いた
-    ときは、「参加者」に切り替える(参加者を見るための移動なので)。
+    ときは、「参加者」に切り替える(参加者を見るための移動なので)。ビルドのタブから開いたときは、
+    「自分の成績」に切り替える。
 - 絞り込みはモードと期間。既定は Normal と Rank、直近90日。
 - プレイヤー検索のタブから、試合を指定して開ける(showGame)。その試合が絞り込みで隠れていれば、
   絞り込みを「すべて」に戻す。
@@ -55,8 +56,12 @@ from er_encounter_search.gui.widgets import (
     ALL_FILTER,
     DEFAULT_PERIOD_FILTER,
     PERIOD_FILTERS,
+    TAG_LABEL,
+    TextLine,
     makeChoiceCombo,
+    makeReadOnlyText,
     makeTree,
+    setTextLines,
     sinceForPeriod,
 )
 from er_encounter_search.store import repo
@@ -111,15 +116,13 @@ COLUMN_GAP = 32
 VALUE_SAMPLE = "999,999"
 BUILD_TITLE = "ビルド"
 BUILD_LABELS = ("武器", "戦術スキル", "装備", "特性", "スキル")
-LABEL_COLOR = "#555555"
 # Text のタグ。行のタグ(TAG_NUMBERS など)で、タブの位置と折り返した行の始まりを決める
-TAG_LABEL = "label"
 TAG_HEADING = "heading"
 TAG_NUMBERS = "numbers"
 TAG_BUILD = "build"
 TAG_EQUIPMENT = "equipment"
-# 自分の成績のタブの1行: (行のタグ, [(文字, 文字のタグ)])
-type OwnStatsLine = tuple[str, list[tuple[str, tuple[str, ...]]]]
+# 自分の成績のタブの1行
+type OwnStatsLine = TextLine
 # 数字の表の1つのセル: (呼び名か見出し, 値)。どちらも (文字, 文字のタグ)
 type NumberCell = tuple[tuple[str, tuple[str, ...]], tuple[str, tuple[str, ...]]]
 EMPTY_CELL: NumberCell = (("", ()), ("", ()))
@@ -246,20 +249,8 @@ class HistoryTab:
         # 見出しの太字。Font は参照がなくなると消えるので、持っておく
         self._heading_font = tkfont.Font(font=body_font)
         self._heading_font.configure(weight="bold")
-        text = tk.Text(
-            page,
-            height=OWN_STATS_LINES,
-            width=1,  # 幅はタブに合わせて広げる(文字数でウィンドウの幅を決めないため)
-            wrap="char",
-            font=body_font,
-            relief="flat",
-            borderwidth=0,
-            highlightthickness=0,
-            background=ttk.Style().lookup("TFrame", "background") or "SystemButtonFace",
-            cursor="arrow",
-        )
+        text = makeReadOnlyText(page, height=OWN_STATS_LINES)
         text.grid(row=0, column=0, sticky="nsew")
-        text.tag_configure(TAG_LABEL, foreground=LABEL_COLOR)
         text.tag_configure(TAG_HEADING, font=self._heading_font)
         text.tag_configure(TAG_NUMBERS, tabs=_numberTabs(body_font))
         # ビルドは「見出し、内容」、装備は「見出し、位置、名前」。
@@ -272,7 +263,6 @@ class HistoryTab:
             tabs=(build_width, build_width + slot_width),
             lmargin2=build_width + slot_width,
         )
-        text.configure(state="disabled")
         return text
 
     def ownStatsText(self) -> str:
@@ -280,15 +270,7 @@ class HistoryTab:
         return self.own_stats_text.get("1.0", "end-1c")
 
     def _setOwnStats(self, lines: list[OwnStatsLine]) -> None:
-        text = self.own_stats_text
-        text.configure(state="normal")
-        text.delete("1.0", "end")
-        for index, (line_tag, segments) in enumerate(lines):
-            if index:
-                text.insert("end", "\n")
-            for content, tags in segments:
-                text.insert("end", content, (*tags, line_tag) if line_tag else tags)
-        text.configure(state="disabled")
+        setTextLines(self.own_stats_text, lines)
 
     # ---- 画面(app.py)から呼ぶもの ----
 
@@ -304,15 +286,17 @@ class HistoryTab:
         else:
             self._clearParticipants()
 
-    def showGame(self, game_id: int) -> bool:
-        """その試合を選んで参加者を出す。絞り込みで隠れていれば、絞り込みを「すべて」に戻す。
+    def showGame(self, game_id: int, *, own_stats: bool = False) -> bool:
+        """その試合を選んで出す。絞り込みで隠れていれば、絞り込みを「すべて」に戻す。
 
+        右のタブは、own_stats なら「自分の成績」(ビルドのタブから開くとき)、そうでなければ
+        「参加者」(プレイヤー検索のタブから開くとき)にする。
         試合が DB になければ(削除した後など)、何もせずに False を返す。
         """
         conn = self._get_conn()
         if conn is None or findMyGame(conn, game_id) is None:
             return False
-        self.detail_notebook.select(self.participants_page)
+        self.detail_notebook.select(self.own_stats_page if own_stats else self.participants_page)
         self._selected_game_id = game_id
         self.refresh()
         if game_id not in self._games:
@@ -495,12 +479,13 @@ def _ownStatsLines(view: OwnStatsView | None) -> list[OwnStatsLine]:
     """自分の成績のタブに出す行。成績がなければ、そう書いた1行。"""
     if view is None:
         return [("", [(NO_STATS_MESSAGE, ())])]
+    build = view.build
     lines = _numberLines(view.columns)
     lines.append(("", []))
     lines.append((TAG_BUILD, [(BUILD_TITLE, (TAG_HEADING,))]))
-    lines.append(_buildLine("武器", view.weapon))
-    lines.append(_buildLine("戦術スキル", view.tactical))
-    for index, (slot, name) in enumerate(view.equipment):
+    lines.append(_buildLine("武器", build.weapon))
+    lines.append(_buildLine("戦術スキル", build.tactical))
+    for index, (slot, name) in enumerate(build.equipment):
         lines.append(
             (
                 TAG_EQUIPMENT,
@@ -513,6 +498,6 @@ def _ownStatsLines(view: OwnStatsView | None) -> list[OwnStatsLine]:
                 ],
             )
         )
-    lines.append(_buildLine("特性", view.traits))
-    lines.append(_buildLine("スキル", view.skills))
+    lines.append(_buildLine("特性", build.traits))
+    lines.append(_buildLine("スキル", build.skills))
     return lines

@@ -224,6 +224,7 @@ def testSearchIsInItsOwnTab(isolated, tk_root):
         "プレイヤー検索",
         "試合の履歴",
         "成績",
+        "ビルド",
     ]
     assert str(app.search_tab.frame) == tabs[0]
     # 検索欄はタブの中にあり、上段(取得のボタンの並び)にはない

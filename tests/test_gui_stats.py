@@ -172,6 +172,7 @@ def testStatsIsTheThirdTab(isolated, tk_root):
         "プレイヤー検索",
         "試合の履歴",
         "成績",
+        "ビルド",
     ]
     assert str(app.stats_tab.frame) == tabs[2]
 

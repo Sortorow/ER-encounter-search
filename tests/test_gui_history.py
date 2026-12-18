@@ -141,6 +141,7 @@ def testHistoryIsTheSecondTab(isolated, tk_root):
         "プレイヤー検索",
         "試合の履歴",
         "成績",
+        "ビルド",
     ]
     assert str(app.history_tab.frame) == tabs[1]
     # 起動したときは、プレイヤー検索のタブを開いている
@@ -469,7 +470,7 @@ def testOwnStatsOfSelectedGameAreShown(isolated, tk_root):
         "\t腕\t204404",
         "\t脚\t205505",
         "特性\t7000000(コア) / 7000001、7000002 / —",
-        "スキル\tQ W",
+        "スキル\tT Q",
     ]
     # 自分の行に、パーティの人数を出す
     assert participantRows(app)[0][:5] == ("#1", "自分", MY_NICKNAME, "キャラA", "2人組")
