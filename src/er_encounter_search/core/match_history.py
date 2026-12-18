@@ -1,6 +1,8 @@
 """試合の履歴(自分の試合の一覧と、その試合の参加者)。docs/PLAN_STATS.md 3.1節。
 
-- 一覧は my_games から作る。モードと期間(この日時より後)で絞り込み、新しい順に並べる。
+- 一覧は my_games から作る。モード、期間(この日時より後)、自分のキャラ、順位(この順位以内)で
+  絞り込み、新しい順に並べる。絞り込みの条件(gameFilters)は、ビルドの表示(build_list.py)と共通。
+- キャラの選択肢(listMyCharacters)は、モードと期間で絞り込んだ試合で使ったキャラ。
 - 参加者は、自分の行(my_games から作る)と encounters の行を合わせ、順位の順に並べる。
   同じチームは同じ順位なので、チームがまとまって並ぶ。チームの番号は並べ替えにだけ使う。
 - bot は除かない(試合の全体を見る画面のため)。行に bot の印を付ける。
@@ -75,26 +77,85 @@ def _toGameListItem(row: sqlite3.Row) -> GameListItem:
     )
 
 
-def listMyGames(
-    conn: sqlite3.Connection, *, modes: Collection[int] | None, since: str | None
-) -> list[GameListItem]:
-    """自分の試合を新しい順に返す。
+@dataclass(frozen=True)
+class CharacterCount:
+    """キャラの選択肢の1つ。games は、絞り込んだ範囲で、そのキャラを使った試合の数。"""
+
+    character_num: int
+    name: str | None  # 名前を取得していない番号なら None
+    games: int
+
+
+def gameFilters(
+    *,
+    modes: Collection[int] | None,
+    since: str | None,
+    character_num: int | None = None,
+    max_rank: int | None = None,
+) -> tuple[str, list[object]] | None:
+    """my_games(別名 g)を絞り込む WHERE 句と、その値。当てはまる試合がありえなければ None。
 
     modes: このモードの試合だけ(None なら全部)。
     since: 開始日時がこの日時(オフセット付きの ISO 8601)以降の試合だけ(None なら全部)。
+    character_num: 自分がこのキャラを使った試合だけ(None なら全部)。
+    max_rank: 自分の順位がこの順位以内の試合だけ(None なら全部)。順位がない試合は除く。
     """
     conditions: list[str] = []
     params: list[object] = []
     if modes is not None:
         mode_list = sorted(set(modes))
         if not mode_list:
-            return []
+            return None
         conditions.append(f"g.matching_mode IN ({','.join('?' for _ in mode_list)})")
         params.extend(mode_list)
     if since is not None:
         conditions.append("unixepoch(g.start_dtm) >= unixepoch(?)")
         params.append(since)
+    if character_num is not None:
+        conditions.append("g.my_character_num = ?")
+        params.append(character_num)
+    if max_rank is not None:
+        conditions.append("g.my_game_rank <= ?")
+        params.append(max_rank)
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    return where, params
+
+
+def listMyCharacters(
+    conn: sqlite3.Connection, *, modes: Collection[int] | None, since: str | None
+) -> list[CharacterCount]:
+    """モードと期間で絞り込んだ試合で使ったキャラを、試合の多い順に返す(同じ数なら番号の順)。"""
+    filters = gameFilters(modes=modes, since=since)
+    if filters is None:
+        return []
+    where, params = filters
+    rows = conn.execute(
+        f"""
+        SELECT g.my_character_num AS character_num, cn.name AS name, COUNT(*) AS games
+        FROM my_games g
+          LEFT JOIN game_names cn ON cn.kind = 'character' AND cn.code = g.my_character_num
+        {where} {"AND" if where else "WHERE"} g.my_character_num IS NOT NULL
+        GROUP BY g.my_character_num
+        ORDER BY games DESC, g.my_character_num
+        """,
+        params,
+    ).fetchall()
+    return [CharacterCount(row["character_num"], row["name"], row["games"]) for row in rows]
+
+
+def listMyGames(
+    conn: sqlite3.Connection,
+    *,
+    modes: Collection[int] | None,
+    since: str | None,
+    character_num: int | None = None,
+    max_rank: int | None = None,
+) -> list[GameListItem]:
+    """自分の試合を新しい順に返す。絞り込みの引数は gameFilters と同じ。"""
+    filters = gameFilters(modes=modes, since=since, character_num=character_num, max_rank=max_rank)
+    if filters is None:
+        return []
+    where, params = filters
     rows = conn.execute(
         f"""
         SELECT {_GAME_COLUMNS}

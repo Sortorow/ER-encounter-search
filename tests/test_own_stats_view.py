@@ -133,7 +133,7 @@ def testValuesOfUnexpectedTypesAreDashes():
 
 
 def testDescribeBuildGivesCoreTraitAlone():
-    # ビルドのタブの表は、コアの特性の名前だけを出す(サブは下の欄)
+    # 「ビルド」の表示の表は、コアの特性の名前だけを出す(サブは下の欄)
     described = view.describeBuild(STATS, names=NAMES)
     assert described.core_trait == "特性A"
     assert described == view.describeOwnStats(STATS, matching_mode=RANK, names=NAMES).build

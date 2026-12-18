@@ -141,7 +141,6 @@ def testHistoryIsTheSecondTab(isolated, tk_root):
         "プレイヤー検索",
         "試合の履歴",
         "成績",
-        "ビルド",
     ]
     assert str(app.history_tab.frame) == tabs[1]
     # 起動したときは、プレイヤー検索のタブを開いている

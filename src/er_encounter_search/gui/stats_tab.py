@@ -47,6 +47,7 @@ from er_encounter_search.gui.widgets import (
     HeadingSorter,
     makeChoiceCombo,
     makeTree,
+    setDisplayColumns,
     sinceForPeriod,
 )
 from er_encounter_search.store import repo
@@ -409,25 +410,10 @@ class StatsTab:
         self.legend_var.set(legendText(view))
 
     def _showColumns(self, columns: list[str]) -> None:
-        """出す列を変える。表全体の幅は変えずに、足した(外した)列の幅を1列目から引く(に足す)。
-
-        ttk の表は、ウィンドウに合わせて広げた1列目の幅を、列の幅に書き戻す。そのまま列を足すと、
-        表が求める幅が足した列の分だけ増えて、ウィンドウが広がる。また、幅を指定して狭めた分は
-        余りとして残り、ウィンドウの大きさが変わるまで1列目に配り直されない。そのため、出す列を
-        変える前に、1列目の幅を合わせておく(順番を逆にすると、ウィンドウが広がる)。
-        """
-        tree = self.tree
-        shown = tree.cget("displaycolumns")
-        if "#all" in shown:
-            shown = tree.cget("columns")
-
-        def width(name: str) -> int:
-            return tree.column(name, "width")
-
-        added = sum(width(name) for name in columns if name not in shown)
-        removed = sum(width(name) for name in shown if name not in columns)
-        tree.column("label", width=max(self._label_width, width("label") - added + removed))
-        tree.configure(displaycolumns=columns)
+        """出す列を変える。表全体の幅は変えずに、足した(外した)列の幅を1列目から引く(に足す)。"""
+        setDisplayColumns(
+            self.tree, columns, absorb=("label",), min_widths={"label": self._label_width}
+        )
 
     def _render(self) -> None:
         """集計した結果を、並べ方と「5試合以上だけ」に合わせて表に出す。"""

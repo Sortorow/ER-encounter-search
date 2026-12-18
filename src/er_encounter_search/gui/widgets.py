@@ -2,7 +2,7 @@
 
 import math
 import tkinter as tk
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from tkinter import font as tkfont
 from tkinter import ttk
@@ -81,6 +81,55 @@ def makeTree(
     tree.grid(row=row, column=0, sticky="nsew")
     scrollbar.grid(row=row, column=1, sticky="ns")
     return tree
+
+
+def setDisplayColumns(
+    tree: ttk.Treeview,
+    columns: Sequence[str],
+    *,
+    absorb: Sequence[str],
+    min_widths: Mapping[str, int],
+) -> None:
+    """出す列を変える。表全体の幅は変えずに、足した(外した)列の幅を absorb の列から引く(に足す)。
+
+    ttk の表は、ウィンドウに合わせて広げた列の幅を、列の幅に書き戻す。そのまま列を足すと、
+    表が求める幅が足した列の分だけ増えて、ウィンドウが広がる。また、幅を指定して狭めた分は
+    余りとして残り、ウィンドウの大きさが変わるまで列に配り直されない。そのため、出す列を
+    変える前に、absorb の列の幅を合わせておく(順番を逆にすると、ウィンドウが広がる)。
+    absorb の列が複数なら、増減を均等に分ける。割り切れない分は、増やすときも減らすときも
+    前の列から1ずつ割り当てる(列を外して戻したときに、元の幅に戻るように)。
+    どの列も min_widths より狭くはしない。下限で引けなかった分は、まだ余裕のある列から引く。
+    """
+    shown = tree.cget("displaycolumns")
+    if "#all" in shown:
+        shown = tree.cget("columns")
+
+    def width(name: str) -> int:
+        return tree.column(name, "width")
+
+    added = sum(width(name) for name in columns if name not in shown)
+    removed = sum(width(name) for name in shown if name not in columns)
+    targets = [name for name in absorb if name in columns]
+    if targets:
+        total = removed - added
+        sign = 1 if total >= 0 else -1
+        share, rest = divmod(abs(total), len(targets))
+        shortfall = 0
+        for index, name in enumerate(targets):
+            new_width = width(name) + sign * (share + (1 if index < rest else 0))
+            lowest = min_widths.get(name, 0)
+            if new_width < lowest:
+                shortfall += lowest - new_width
+                new_width = lowest
+            tree.column(name, width=new_width)
+        for name in targets:
+            if shortfall <= 0:
+                break
+            take = min(shortfall, width(name) - min_widths.get(name, 0))
+            if take > 0:
+                tree.column(name, width=width(name) - take)
+                shortfall -= take
+    tree.configure(displaycolumns=list(columns))
 
 
 def makeChoiceCombo(

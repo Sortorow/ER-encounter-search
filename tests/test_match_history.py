@@ -8,8 +8,11 @@ from er_encounter_search.core.match_history import (
     STATUS_NONE,
     STATUS_NOT_TARGET,
     STATUS_PENDING,
+    CharacterCount,
     describeMissingParticipants,
     findMyGame,
+    gameFilters,
+    listMyCharacters,
     listMyGames,
     listParticipants,
     participantStatus,
@@ -81,6 +84,61 @@ def testListShowsMyCharacterNameWhenKnown(conn):
     # 名前を取得していない番号は None(画面では番号を出す)
     assert games[2].my_character_name is None
     assert games[2].my_character_num == 99
+
+
+def testListFiltersByCharacterAndRank(conn):
+    addGame(conn, 1, G1_START, my_character=10, my_rank=1)
+    addGame(conn, 2, G2_START, my_character=10, my_rank=4)
+    addGame(conn, 3, G3_START, my_character=11, my_rank=3)
+    addGame(conn, 4, G3_START, my_character=10, my_rank=None)
+
+    def ids(**filters) -> list[int]:
+        return sorted(gameIds(listMyGames(conn, modes=None, since=None, **filters)))
+
+    assert ids(character_num=10) == [1, 2, 4]
+    assert ids(character_num=12) == []
+    # 順位で絞り込むと、順位がない試合は除く
+    assert ids(max_rank=1) == [1]
+    assert ids(max_rank=3) == [1, 3]
+    assert ids(character_num=10, max_rank=3) == [1]
+
+
+def testGameFilters():
+    assert gameFilters(modes=None, since=None) == ("", [])
+    assert gameFilters(modes=(), since=None) is None
+    where, params = gameFilters(
+        modes=(3, 2, 3), since="2026-12-01T00:00:00+09:00", character_num=10, max_rank=3
+    )
+    assert where == (
+        "WHERE g.matching_mode IN (?,?) AND unixepoch(g.start_dtm) >= unixepoch(?)"
+        " AND g.my_character_num = ? AND g.my_game_rank <= ?"
+    )
+    assert params == [2, 3, "2026-12-01T00:00:00+09:00", 10, 3]
+
+
+def testMyCharactersAreOrderedByGames(conn):
+    addGame(conn, 1, "2026-12-10T21:00:00+09:00", my_character=11)
+    addGame(conn, 2, "2026-12-11T21:00:00+09:00", my_character=12)
+    addGame(conn, 3, "2026-12-12T21:00:00+09:00", my_character=12, mode=3)
+    addGame(conn, 4, "2026-12-13T21:00:00+09:00", my_character=10, mode=6)
+    addGame(conn, 5, "2026-08-01T21:00:00+09:00", my_character=11)
+    addGame(conn, 6, "2026-08-02T21:00:00+09:00", my_character=11)
+    with db.transaction(conn):
+        repo.replaceGameNames(conn, {repo.KIND_CHARACTER: {11: "キャラB"}}, "/l10n/x.txt")
+
+    # 試合の多い順。同じ数なら番号の順。名前を取得していない番号は None
+    assert listMyCharacters(conn, modes=None, since=None) == [
+        CharacterCount(11, "キャラB", 3),
+        CharacterCount(12, None, 2),
+        CharacterCount(10, None, 1),
+    ]
+    since = "2026-12-01T00:00:00+09:00"
+    assert listMyCharacters(conn, modes=(2, 3), since=since) == [
+        CharacterCount(12, None, 2),
+        CharacterCount(11, "キャラB", 1),
+    ]
+    assert listMyCharacters(conn, modes=(6,), since=None) == [CharacterCount(10, None, 1)]
+    assert listMyCharacters(conn, modes=(), since=None) == []
 
 
 def testFindMyGame(conn):
