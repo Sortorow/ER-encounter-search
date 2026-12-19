@@ -6,6 +6,10 @@ from er_encounter_search.api.models import UserGameRow
 from er_encounter_search.core.character_match import CharacterChoice
 from er_encounter_search.core.normalize import normalizeNickname
 from er_encounter_search.core.search_local import (
+    SORT_ALLY,
+    SORT_ENEMY,
+    SORT_LAST_MET,
+    SORT_NICKNAME,
     escapeLike,
     listEncounterCharacters,
     listEncounters,
@@ -298,6 +302,54 @@ def testListEncounterCharactersByNameThenNumber(conn):
         "ミジャナ",
         "77",
     ]
+
+
+def addSortGames(conn) -> None:
+    """並べ替え用の試合。最後に会った日時は Bea、Ann、cid、Dan の新しい順。
+
+    回数: Ann は味方2・敵0、Bea は味方0・敵1、cid は味方1・敵1、Dan は味方1・敵0。
+    """
+    addGame(conn, 1, "2026-12-01T21:00:00+09:00", [enc("Dan", "ally"), enc("cid", "ally")])
+    addGame(conn, 2, "2026-12-02T21:00:00+09:00", [enc("Ann", "ally"), enc("cid", "enemy")])
+    addGame(conn, 3, "2026-12-03T21:00:00+09:00", [enc("Ann", "ally")])
+    addGame(conn, 4, "2026-12-04T21:00:00+09:00", [enc("Bea", "enemy")])
+
+
+@pytest.mark.parametrize(
+    ("sort", "expected"),
+    [
+        ((SORT_LAST_MET, True), ["Bea", "Ann", "cid", "Dan"]),
+        ((SORT_LAST_MET, False), ["Dan", "cid", "Ann", "Bea"]),
+        # 名前は、大文字と小文字を区別せずに比べる
+        ((SORT_NICKNAME, False), ["Ann", "Bea", "cid", "Dan"]),
+        ((SORT_NICKNAME, True), ["Dan", "cid", "Bea", "Ann"]),
+        # 回数が同じ人は、最後に会った日時の新しい順
+        ((SORT_ALLY, True), ["Ann", "cid", "Dan", "Bea"]),
+        ((SORT_ALLY, False), ["Bea", "cid", "Dan", "Ann"]),
+        ((SORT_ENEMY, True), ["Bea", "cid", "Ann", "Dan"]),
+    ],
+)
+def testSortByColumn(conn, sort, expected):
+    addSortGames(conn)
+    assert search(conn, "", character_nums=[20], sort=sort) == expected
+
+
+def testSortIsAppliedBeforeLimit(conn):
+    addSortGames(conn)
+    # 古い順なら、上限の中に、いちばん前に会った人が入る(表示中の人だけを並べ替えるのではない)
+    assert search(conn, "", character_nums=[20], sort=(SORT_LAST_MET, False), limit=2) == [
+        "Dan",
+        "cid",
+    ]
+
+
+def testExactMatchStaysFirstWhenSorted(conn):
+    addSortGames(conn)
+    addGame(conn, 5, "2026-12-05T21:00:00+09:00", [enc("Anna", "ally"), enc("Anna2", "enemy")])
+    # 「ann」と完全に一致する Ann は、どの並べ方でも先頭
+    assert search(conn, "ann", sort=(SORT_LAST_MET, True)) == ["Ann", "Anna", "Anna2"]
+    assert search(conn, "ann", sort=(SORT_NICKNAME, True)) == ["Ann", "Anna2", "Anna"]
+    assert search(conn, "ann", sort=(SORT_ENEMY, True), limit=1) == ["Ann"]
 
 
 @pytest.mark.parametrize(

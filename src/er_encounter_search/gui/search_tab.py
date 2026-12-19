@@ -4,6 +4,8 @@
 - 入力欄は、ニックネームとキャラの2つ。キャラの欄は、文字を入れると候補を出す(PLAN.md 4.4節)。
   絞り込みの決め方は core/character_match.py。キャラだけでも検索できる。
 - 左に見つかった人、右にその人と同じだった試合を出す。
+- 左の表は、見出しをクリックすると並べ替える。並べ替えは検索のクエリの中で行う(上限の200人で
+  切る前に並べるため)。完全一致の名前は、並べ替えても先頭に残す(PLAN.md 4.3節)。
 - 右の試合をダブルクリックするか Enter を押すと、「試合の履歴」のタブでその試合を開く
   (docs/PLAN_STATS.md 3.1節)。
 """
@@ -21,6 +23,11 @@ from er_encounter_search.core.character_match import (
 )
 from er_encounter_search.core.normalize import normalizeNickname
 from er_encounter_search.core.search_local import (
+    DEFAULT_SORT,
+    SORT_ALLY,
+    SORT_ENEMY,
+    SORT_LAST_MET,
+    SORT_NICKNAME,
     PlayerSummary,
     listEncounterCharacters,
     listEncounters,
@@ -35,7 +42,7 @@ from er_encounter_search.display import (
     formatRank,
     formatRelation,
 )
-from er_encounter_search.gui.widgets import SuggestEntry, makeTree
+from er_encounter_search.gui.widgets import HeadingSorter, SuggestEntry, makeTree
 from er_encounter_search.store import repo
 
 TAB_TITLE = "プレイヤー検索"
@@ -46,12 +53,15 @@ SEARCH_LIMIT = 200
 NICKNAME_ENTRY_WIDTH = 24
 CHARACTER_ENTRY_WIDTH = 14
 
+# 列の名前は、検索の並べ替えの列(search_local.py の SORT_*)と同じにする
 SUMMARY_COLUMNS = (
-    ("nickname", "ニックネーム", "ＷＷＷＷＷＷＷＷＷＷＷＷ", "w"),
-    ("ally", "味方", "9999", "e"),
-    ("enemy", "敵", "9999", "e"),
-    ("last_met", "最後に会った日時", "2026-12-14 21:03", "w"),
+    (SORT_NICKNAME, "ニックネーム", "ＷＷＷＷＷＷＷＷＷＷＷＷ", "w"),
+    (SORT_ALLY, "味方", "9999", "e"),
+    (SORT_ENEMY, "敵", "9999", "e"),
+    (SORT_LAST_MET, "最後に会った日時", "2026-12-14 21:03", "w"),
 )
+# 初めてクリックしたときに大きい順にする列(新しい順、多い順)。ニックネームは名前の順から
+SUMMARY_FIRST_DESCENDING = (SORT_ALLY, SORT_ENEMY, SORT_LAST_MET)
 DETAIL_COLUMNS = (
     ("dtm", "日時", "2026-12-14 21:03", "w"),
     ("mode", "モード", "Normal", "w"),
@@ -144,8 +154,22 @@ class SearchTab:
         ttk.Label(left, textvariable=self.result_var).grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 4)
         )
-        self.summary_tree = makeTree(left, SUMMARY_COLUMNS, row=1, stretch={"nickname"})
+        self.summary_tree = makeTree(left, SUMMARY_COLUMNS, row=1, stretch={SORT_NICKNAME})
         self.summary_tree.bind("<<TreeviewSelect>>", self.onSummarySelect)
+        width_before = self._summaryWidth()
+        self.summary_sorter = HeadingSorter(
+            self.summary_tree,
+            SUMMARY_COLUMNS,
+            on_change=self.runSearch,
+            first_descending=SUMMARY_FIRST_DESCENDING,
+        )
+        self.summary_sorter.setOrder(*DEFAULT_SORT)
+        # 見出しの印の分だけ広がった幅を、ニックネームの列から引く(表と、ウィンドウの幅を、
+        # 並べ替えを足す前と同じにする。ニックネームの列は、空いた幅に合わせて広がる)
+        added = self._summaryWidth() - width_before
+        if added > 0:
+            nickname_width = self.summary_tree.column(SORT_NICKNAME, "width")
+            self.summary_tree.column(SORT_NICKNAME, width=nickname_width - added)
 
         self.detail_title_var = tk.StringVar(value=NO_SELECTION_MESSAGE)
         ttk.Label(right, textvariable=self.detail_title_var).grid(
@@ -228,6 +252,7 @@ class SearchTab:
             exclude_bots=exclude_bots,
             limit=SEARCH_LIMIT + 1,
             character_nums=character_nums,
+            sort=self._summarySort(),
         )
         summaries = found[:SEARCH_LIMIT]
         bot_note = "bot を除く" if exclude_bots else "bot を含む"
@@ -244,6 +269,17 @@ class SearchTab:
                 notes.append("回数はそのキャラの試合")
             self.result_var.set(f"{len(summaries)} 人({'。'.join(notes)})")
         self._showSummaries(summaries)
+
+    def _summaryWidth(self) -> int:
+        """左の表の列の幅の合計。"""
+        tree = self.summary_tree
+        return sum(int(tree.column(name, "width")) for name, *_ in SUMMARY_COLUMNS)
+
+    def _summarySort(self) -> tuple[str, bool]:
+        column = self.summary_sorter.column
+        if column is None:
+            return DEFAULT_SORT
+        return (column, self.summary_sorter.descending)
 
     def _showSummaries(self, summaries: list[PlayerSummary]) -> None:
         """見つかった人の表を入れ替える。選んでいた人がまだいれば、選んだままにする。"""

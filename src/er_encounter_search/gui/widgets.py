@@ -208,11 +208,15 @@ class HeadingSorter:
     - 同じ列をもう一度クリックすると、向きが変わる。初めてクリックした列の向きは、
       first_descending に入っていれば大きい順、そうでなければ小さい順。
     - 値が None の行は、向きに関係なく最後に置く。値が同じ行は、渡した順のまま。
-    - 並べ替えている列の見出しに、向きの印(▲ 小さい順、▼ 大きい順)を付ける。
+    - 並べ替えている列の見出しに、向きの印(▲ 小さい順、▼ 大きい順)を付ける。ほかの列の見出しには
+      「⇅」を付けて、並べ替えられる列だと分かるようにする(▼ の付いた列だけが並べ替えられると
+      読めてしまったため。docs/PLAN_STATS.md 10章)。
     - 表を作り直すのはタブの役目。並べ方が変わったら on_change を呼ぶ。
     """
 
     ARROWS = {False: " ▲", True: " ▼"}
+    # 並べ替えていない列の印
+    SORTABLE_MARK = " ⇅"
 
     def __init__(
         self,
@@ -231,6 +235,7 @@ class HeadingSorter:
         for name in self._headings:
             tree.heading(name, command=lambda name=name: self.toggle(name))
             self._fitArrow(name)
+        self._updateHeadings()
 
     def toggle(self, name: str) -> None:
         """見出しをクリックしたとき。"""
@@ -269,15 +274,16 @@ class HeadingSorter:
         """見出しに印を付けても切れないように、列の幅を広げる(狭めはしない)。"""
         heading_font = tkfont.nametofont("TkHeadingFont")
         text = self._headings[name]
-        needed = max(heading_font.measure(text + arrow) for arrow in self.ARROWS.values())
+        marks = (*self.ARROWS.values(), self.SORTABLE_MARK)
+        needed = max(heading_font.measure(text + mark) for mark in marks)
         needed += COLUMN_PADDING
         if self._tree.column(name, "width") < needed:
             self._tree.column(name, width=needed)
 
     def _updateHeadings(self) -> None:
         for name, heading in self._headings.items():
-            arrow = self.ARROWS[self.descending] if name == self.column else ""
-            self._tree.heading(name, text=heading + arrow)
+            mark = self.ARROWS[self.descending] if name == self.column else self.SORTABLE_MARK
+            self._tree.heading(name, text=heading + mark)
 
 
 # 候補の一覧に一度に出す行の数(多いときは、スクロールして続きを見る)

@@ -4,6 +4,7 @@
 - exclude_bots が True なら、bot の行(mlbot か isMLBot が true)を除く。
 - 日時の比較は、文字列ではなく unixepoch() で行う(オフセットの違う値が混ざっても正しく並べるため)。
 - キャラで絞り込むときは、その人がそのキャラを使っていた試合だけで数える(PLAN.md 4.4節)。
+- 並べ替えは、クエリの中で行う(上限の人数で切る前に並べるため。PLAN.md 4.3節)。
 """
 
 import sqlite3
@@ -14,6 +15,21 @@ from er_encounter_search.core.character_match import CharacterChoice, sortChoice
 from er_encounter_search.core.normalize import normalizeNickname
 
 DEFAULT_LIMIT = 200
+
+# 並べ替えの列(画面の表の列の名前と同じ)と、クエリで比べる値
+SORT_NICKNAME = "nickname"
+SORT_ALLY = "ally"
+SORT_ENEMY = "enemy"
+SORT_LAST_MET = "last_met"
+_SORT_EXPRESSIONS = {
+    # 名前は、正規化した名前(全角と半角、大文字と小文字の違いをなくしたもの)で比べる
+    SORT_NICKNAME: ("e.nickname_norm", "e.nickname"),
+    SORT_ALLY: ("ally_count",),
+    SORT_ENEMY: ("enemy_count",),
+    SORT_LAST_MET: ("last_met_epoch",),
+}
+# 既定の並べ方: 最後に会った日時の新しい順
+DEFAULT_SORT = (SORT_LAST_MET, True)
 
 # bot の行を除く条件。:exclude_bots が 1 のときだけ効く(値がない行は bot ではないとみなす)
 BOT_FILTER = "(:exclude_bots = 0 OR (COALESCE(e.ml_bot, 0) = 0 AND COALESCE(e.is_ml_bot, 0) = 0))"
@@ -58,14 +74,19 @@ def searchPlayers(
     exclude_bots: bool,
     limit: int = DEFAULT_LIMIT,
     character_nums: Collection[int] | None = None,
+    sort: tuple[str, bool] = DEFAULT_SORT,
 ) -> list[PlayerSummary]:
     """ニックネームの一部とキャラで検索し、ニックネーム単位の要約を返す。
 
     character_nums を渡すと、その人がそのキャラのどれかを使っていた試合だけを数える
     (味方と敵の回数、最後に会った日時も、その試合だけのもの)。空なら何も返さない。
-    並び順は、入力と完全に一致する名前(正規化後)を先頭にし、残りは最後に会った日時の新しい順。
+    並び順は、入力と完全に一致する名前(正規化後)を先頭にし、残りは sort(列, 大きい順か)の順。
+    値が同じ人は、最後に会った日時の新しい順、名前の順。並べてから limit 人で切る。
     ニックネームの入力が空(正規化後)なら、キャラだけで探す。キャラも渡さなければ、何も返さない。
     """
+    column, descending = sort
+    direction = "DESC" if descending else "ASC"
+    order = ", ".join(f"{expression} {direction}" for expression in _SORT_EXPRESSIONS[column])
     normalized = normalizeNickname(query)
     params: dict[str, object] = {
         "normalized": normalized,
@@ -96,12 +117,13 @@ def searchPlayers(
         FROM encounters e JOIN my_games g USING (game_id)
         WHERE {" AND ".join(conditions)}
         GROUP BY e.nickname
-        ORDER BY is_exact DESC, last_met_epoch DESC, e.nickname
+        ORDER BY is_exact DESC, {order}, last_met_epoch DESC, e.nickname
         LIMIT :limit
         """,
         # last_met は、MIN() と MAX() がクエリに1つだけなので、MAX(unixepoch(...)) が最大の行の
         # 値になる(SQLite の仕様)。is_exact に MAX() を使うと2つになり、どの行の値になるか
-        # 決まらなくなるので、SUM() で数える。
+        # 決まらなくなるので、SUM() で数える。並べ替えの nickname_norm も、集計せずにそのまま
+        # 使う(同じ名前の行は、正規化した名前も同じ)。
         params,
     ).fetchall()
     return [

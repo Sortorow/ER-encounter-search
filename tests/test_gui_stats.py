@@ -206,7 +206,7 @@ def testDefaultViewShowsOverallThenMostPlayedCharacters(isolated, tk_root):
     )
     # 並べ方の印は試合数の列(大きい順)
     assert app.stats_tab.tree.heading("games", "text") == "試合数 ▼"
-    assert app.stats_tab.tree.heading("label", "text") == "キャラ"
+    assert app.stats_tab.tree.heading("label", "text") == "キャラ ⇅"
 
 
 def testEnemyViewShowsShareAndExcludesBots(isolated, tk_root):
@@ -223,7 +223,7 @@ def testEnemyViewShowsShareAndExcludesBots(isolated, tk_root):
         "win_rate",
         "top3_rate",
     ]
-    assert app.stats_tab.tree.heading("label", "text") == "敵のキャラ"
+    assert app.stats_tab.tree.heading("label", "text") == "敵のキャラ ⇅"
     # キャラ30は全8試合にいる。キャラ40は bot なので除く
     assert tableRows(app) == [
         ("全体", "8", "-", "3.8", "25%", "50%"),
@@ -265,8 +265,9 @@ def testSortArrowFitsInTheHeading(isolated, tk_root):
     heading_font = tkfont.nametofont("TkHeadingFont")
     # 見出しの文字の幅に、makeTree と同じ余白を足した幅があること(画面では見出しにも余白がある)
     for name, heading, *_ in STATS_COLUMNS:
-        needed = heading_font.measure(heading + " ▼") + COLUMN_PADDING
-        assert tree.column(name, "width") >= needed, name
+        for mark in (" ▲", " ▼", " ⇅"):
+            needed = heading_font.measure(heading + mark) + COLUMN_PADDING
+            assert tree.column(name, "width") >= needed, (name, mark)
 
 
 def testSortingByHeadingKeepsOverallOnTop(isolated, tk_root):
@@ -279,7 +280,7 @@ def testSortingByHeadingKeepsOverallOnTop(isolated, tk_root):
     sorter.toggle("avg_rank")
     assert [row[0] for row in tableRows(app)] == ["全体", "ビヒョン", "アヤ"]
     assert app.stats_tab.tree.heading("avg_rank", "text") == "平均順位 ▲"
-    assert app.stats_tab.tree.heading("games", "text") == "試合数"
+    assert app.stats_tab.tree.heading("games", "text") == "試合数 ⇅"
     sorter.toggle("avg_rank")
     assert [row[0] for row in tableRows(app)] == ["全体", "アヤ", "ビヒョン"]
     # 1位率は、初めは大きい順
@@ -413,7 +414,7 @@ def testKilledCharactersView(isolated, tk_root):
 
     tree = app.stats_tab.tree
     assert displayedColumns(app) == ["label", "count", "count_share", "appeared"]
-    assert tree.heading("label", "text") == "倒したキャラ"
+    assert tree.heading("label", "text") == "倒したキャラ ⇅"
     assert tree.heading("count", "text") == "倒した回数 ▼"
     # 成績がある3試合で、30 を 2+1+3 回、40(bot)を1回。どれも参加者を取得済み
     assert tableRows(app) == [
@@ -440,7 +441,7 @@ def testKilledByCharactersView(isolated, tk_root):
     chooseView(app, "自分を倒したキャラ")
 
     tree = app.stats_tab.tree
-    assert tree.heading("label", "text") == "自分を倒したキャラ"
+    assert tree.heading("label", "text") == "自分を倒したキャラ ⇅"
     assert tree.heading("count", "text") == "倒された回数 ▼"
     # 50 は敵にいたことがない(参加者の中にいない)
     assert tableRows(app) == [
@@ -531,8 +532,10 @@ def testHeadingSorterComparesValuesNotText(tk_root):
     def value(row, column):
         return row[0] if column == "name" else row[1]
 
-    # 並べる列を決める前は、渡した順のまま
+    # 並べる列を決める前は、渡した順のまま。どの見出しにも、並べ替えられる印を付ける
     assert sorter.sort(rows, value) == rows
+    assert tree.heading("name", "text") == "名前 ⇅"
+    assert tree.heading("count", "text") == "数 ⇅"
     sorter.toggle("count")
     assert calls == ["changed"]
     # 数は大きい順から。同じ値は渡した順のまま。None は最後
@@ -544,7 +547,7 @@ def testHeadingSorterComparesValuesNotText(tk_root):
     assert tree.heading("count", "text") == "数 ▲"
     sorter.toggle("name")
     assert sorter.sort(rows, value)[0] == ("a", 9)
-    assert tree.heading("count", "text") == "数"
+    assert tree.heading("count", "text") == "数 ⇅"
     assert tree.heading("name", "text") == "名前 ▲"
 
 
@@ -552,7 +555,7 @@ def testHeadingSorterHeadingCommandToggles(tk_root):
     calls: list[str] = []
     tree, sorter = makeSorter(tk_root, calls)
     sorter.setHeading("name", "キャラ")
-    assert tree.heading("name", "text") == "キャラ"
+    assert tree.heading("name", "text") == "キャラ ⇅"
 
     # 見出しのクリックで呼ばれる処理
     tree.heading("name", "command")  # 登録されている
