@@ -3,8 +3,14 @@ import time
 import pytest
 
 from er_encounter_search.api.models import UserGameRow
+from er_encounter_search.core.character_match import CharacterChoice
 from er_encounter_search.core.normalize import normalizeNickname
-from er_encounter_search.core.search_local import escapeLike, listEncounters, searchPlayers
+from er_encounter_search.core.search_local import (
+    escapeLike,
+    listEncounterCharacters,
+    listEncounters,
+    searchPlayers,
+)
 from er_encounter_search.store import db, repo
 
 # 文字列として比べると順番が逆になる日時(G2 が最も新しいが、文字列では G1 より前)
@@ -210,6 +216,87 @@ def testListEncountersAddsCharacterNameWhenKnown(conn):
         (93, None),
         (19, "エマ"),
         (None, None),
+    ]
+
+
+def addCharacterGames(conn) -> None:
+    """キャラの絞り込み用の試合。Ann は2つのキャラ(20 と 30)、Bob は 30 だけを使った。"""
+    addGame(conn, 1, G1_START, [enc("Ann", "ally", character_num=20), enc("Bob", character_num=30)])
+    addGame(conn, 2, G2_START, [enc("Ann", character_num=30), enc("Cat", character_num=40)])
+    addGame(conn, 3, G3_START, [enc("Ann", character_num=30)])
+
+
+def testCharacterFilterCountsOnlyThoseGames(conn):
+    addCharacterGames(conn)
+
+    # ニックネームが空でも、キャラだけで探せる(最後に会った日時の新しい順)
+    assert search(conn, "", character_nums=[30]) == ["Ann", "Bob"]
+    # 回数と最後に会った日時は、そのキャラを使っていた試合だけのもの
+    [ann] = searchPlayers(conn, "ann", exclude_bots=True, character_nums=[20])
+    assert (ann.ally_count, ann.enemy_count, ann.last_met) == (1, 0, G1_START)
+    [ann] = searchPlayers(conn, "ann", exclude_bots=True, character_nums=[30])
+    assert (ann.ally_count, ann.enemy_count, ann.last_met) == (0, 2, G2_START)
+
+
+def testCharacterFilterWithSeveralCharactersAndNickname(conn):
+    addCharacterGames(conn)
+
+    assert search(conn, "", character_nums=[20, 40]) == ["Cat", "Ann"]
+    # ニックネームとキャラの両方に合う人だけ
+    assert search(conn, "a", character_nums=[40]) == ["Cat"]
+    assert search(conn, "bob", character_nums=[20]) == []
+
+
+def testEmptyCharacterFilterReturnsNothing(conn):
+    addCharacterGames(conn)
+    assert search(conn, "ann", character_nums=[]) == []
+    assert search(conn, "", character_nums=()) == []
+
+
+def testCharacterFilterStillExcludesBots(conn):
+    addGame(
+        conn,
+        1,
+        G1_START,
+        [enc("BotA", character_num=30, ml_bot=True), enc("Bob", character_num=30)],
+    )
+    assert search(conn, "", character_nums=[30]) == ["Bob"]
+    assert search(conn, "", character_nums=[30], exclude_bots=False) == ["Bob", "BotA"]
+
+
+def testListEncounterCharactersByNameThenNumber(conn):
+    addGame(
+        conn,
+        1,
+        G1_START,
+        [
+            enc("P1", character_num=30),
+            enc("P2", character_num=20),
+            enc("P3", character_num=20),  # 同じキャラは1つにまとめる
+            enc("P4", character_num=77),  # 名前を取得していない
+            enc("P5", character_num=None),  # キャラがない行は候補にしない
+            enc("BotA", character_num=50, ml_bot=True),
+        ],
+    )
+    with db.transaction(conn):
+        repo.replaceGameNames(
+            conn,
+            {repo.KIND_CHARACTER: {20: "ミジャナ", 30: "アカネ", 50: "カズマ", 60: "サクラ"}},
+            "https://a.invalid/1.txt",
+        )
+
+    # 参加者が使っていたキャラだけ(60 は出ない)。名前の順、名前がない番号は最後
+    assert listEncounterCharacters(conn, exclude_bots=True) == [
+        CharacterChoice(30, "アカネ"),
+        CharacterChoice(20, "ミジャナ"),
+        CharacterChoice(77, "77"),
+    ]
+    # bot を含めると、bot だけが使っていたキャラも出る
+    assert [choice.label for choice in listEncounterCharacters(conn, exclude_bots=False)] == [
+        "アカネ",
+        "カズマ",
+        "ミジャナ",
+        "77",
     ]
 
 

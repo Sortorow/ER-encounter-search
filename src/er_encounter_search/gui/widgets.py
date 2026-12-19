@@ -278,3 +278,193 @@ class HeadingSorter:
         for name, heading in self._headings.items():
             arrow = self.ARROWS[self.descending] if name == self.column else ""
             self._tree.heading(name, text=heading + arrow)
+
+
+# 候補の一覧に一度に出す行の数(多いときは、スクロールして続きを見る)
+SUGGEST_ROWS = 10
+
+
+class SuggestEntry:
+    """文字を入れると、すぐ下に候補を出す入力欄。docs/PLAN.md 4.4節。
+
+    - 候補は get_suggestions(入力) で求める。入力が空のときは出さない(↓ を押したときだけ出す)。
+    - ↓ と ↑ で候補を選び、Enter かクリックで決める(欄に候補の文字を入れて閉じる)。Esc で閉じる。
+      マウスを重ねた候補に色を付ける。候補が多いときは、ホイールかスクロールバーで続きを見る。
+    - 候補の外をクリックするか、入力欄からフォーカスが外れると閉じる。入れた文字は残す。
+    - 候補の一覧は、overlay(入力欄を中に含む枠)の中で、ほかの部品に重ねて出す。
+      別のウィンドウにしないので、ウィンドウの大きさは変わらない。
+
+    入力の変化は variable で受け取る(候補を決めたときも、欄の文字が変わるので伝わる)。
+    """
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        overlay: tk.Misc,
+        *,
+        width: int,
+        get_suggestions: Callable[[str], Sequence[str]],
+        rows: int = SUGGEST_ROWS,
+    ):
+        self._get_suggestions = get_suggestions
+        self._rows = rows
+        # 候補を決めて欄の文字を変えている間は、候補を出し直さない
+        self._picking = False
+        self.variable = tk.StringVar()
+        self.entry = ttk.Entry(parent, textvariable=self.variable, width=width)
+        self.popup = ttk.Frame(overlay)
+        self.popup.columnconfigure(0, weight=1)
+        self.listbox = tk.Listbox(
+            self.popup,
+            height=rows,
+            activestyle="none",
+            exportselection=False,
+            takefocus=0,
+            font=tkfont.nametofont("TkDefaultFont"),
+            borderwidth=1,
+            relief="solid",
+            highlightthickness=0,
+        )
+        self.listbox.grid(row=0, column=0, sticky="nsew")
+        self.scrollbar = ttk.Scrollbar(self.popup, orient="vertical", command=self.listbox.yview)
+        self.listbox.configure(yscrollcommand=self.scrollbar.set)
+        self.variable.trace_add("write", self._onTextChanged)
+        for sequence, handler in (
+            ("<Down>", self.onDown),
+            ("<Up>", self.onUp),
+            ("<Return>", self.onReturn),
+            ("<KP_Enter>", self.onReturn),
+            ("<Escape>", self.onEscape),
+        ):
+            self.entry.bind(sequence, handler)
+        self.entry.bind("<FocusOut>", lambda _event: self.close(), add="+")
+        self.listbox.bind("<ButtonPress-1>", self.onClick)
+        self.listbox.bind("<Motion>", self.onHover)
+        # 候補の外のクリックで閉じる(ウィンドウの中のどの部品のクリックも、ここを通る)
+        overlay.winfo_toplevel().bind("<ButtonPress-1>", self._onAnyClick, add="+")
+
+    def isOpen(self) -> bool:
+        return bool(self.popup.winfo_manager())
+
+    def suggestions(self) -> list[str]:
+        """いま出している候補。"""
+        return [str(item) for item in self.listbox.get(0, "end")]
+
+    def selectedIndex(self) -> int | None:
+        selection = self.listbox.curselection()
+        return int(selection[0]) if selection else None
+
+    def open(self, items: Sequence[str]) -> None:
+        """候補を出す(候補がなければ閉じる)。どの候補も選んでいない状態から始める。"""
+        if not items:
+            self.close()
+            return
+        self.listbox.delete(0, "end")
+        self.listbox.insert("end", *items)
+        self.listbox.configure(height=min(len(items), self._rows))
+        self.listbox.yview_moveto(0)
+        extra = 0
+        if len(items) > self._rows:
+            self.scrollbar.grid(row=0, column=1, sticky="ns")
+            extra = self.scrollbar.winfo_reqwidth()
+        else:
+            self.scrollbar.grid_remove()
+        # 入力欄のすぐ下に、入力欄と同じ幅(スクロールバーがあれば、その分を足す)で重ねる
+        self.popup.place(in_=self.entry, x=0, rely=1.0, y=1, relwidth=1.0, width=extra)
+        self.popup.lift()
+
+    def close(self) -> None:
+        if self.isOpen():
+            self.popup.place_forget()
+
+    def pick(self, index: int) -> None:
+        """候補を決める: 欄にその文字を入れて、候補を閉じる。"""
+        if not 0 <= index < self.listbox.size():
+            return
+        value = str(self.listbox.get(index))
+        self._picking = True
+        try:
+            self.variable.set(value)
+        finally:
+            self._picking = False
+        self.close()
+        self.entry.icursor("end")
+
+    def setEnabled(self, enabled: bool) -> None:
+        self.entry.configure(state="normal" if enabled else "disabled")
+        if not enabled:
+            self.close()
+
+    # ---- キーとマウス ----
+
+    def onDown(self, _event: object = None) -> str:
+        if self.isOpen():
+            self._moveSelection(1)
+        else:
+            self.open(self._get_suggestions(self.variable.get()))
+        return "break"
+
+    def onUp(self, _event: object = None) -> str | None:
+        if not self.isOpen():
+            return None
+        self._moveSelection(-1)
+        return "break"
+
+    def onReturn(self, _event: object = None) -> str | None:
+        if not self.isOpen():
+            return None
+        index = self.selectedIndex()
+        if index is None:
+            self.close()
+        else:
+            self.pick(index)
+        return "break"
+
+    def onEscape(self, _event: object = None) -> str | None:
+        if not self.isOpen():
+            return None
+        self.close()
+        return "break"
+
+    def onClick(self, event: tk.Event) -> str:
+        # 一覧の既定の動き(一覧にフォーカスを移す)を止め、入力欄で打ち続けられるようにする
+        self.pick(self.listbox.nearest(event.y))
+        return "break"
+
+    def onHover(self, event: tk.Event) -> None:
+        if self.listbox.size():
+            self._select(self.listbox.nearest(event.y), scroll=False)
+
+    def _onAnyClick(self, event: tk.Event) -> None:
+        if not self.isOpen():
+            return
+        inside = {str(self.entry), str(self.listbox), str(self.scrollbar)}
+        if str(event.widget) not in inside:
+            self.close()
+
+    def _onTextChanged(self, *_args: object) -> None:
+        if self._picking:
+            return
+        text = self.variable.get()
+        if not text.strip():
+            self.close()
+            return
+        self.open(self._get_suggestions(text))
+
+    def _moveSelection(self, step: int) -> None:
+        size = self.listbox.size()
+        if not size:
+            return
+        current = self.selectedIndex()
+        if current is None:
+            target = 0 if step > 0 else size - 1
+        else:
+            target = max(0, min(size - 1, current + step))
+        self._select(target, scroll=True)
+
+    def _select(self, index: int, *, scroll: bool) -> None:
+        self.listbox.selection_clear(0, "end")
+        self.listbox.selection_set(index)
+        self.listbox.activate(index)
+        if scroll:
+            self.listbox.see(index)

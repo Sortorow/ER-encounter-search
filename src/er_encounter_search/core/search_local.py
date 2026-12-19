@@ -3,11 +3,14 @@
 - 入力を normalizeNickname で正規化し、LIKE の特殊文字(\\、%、_)をエスケープして部分一致で探す。
 - exclude_bots が True なら、bot の行(mlbot か isMLBot が true)を除く。
 - 日時の比較は、文字列ではなく unixepoch() で行う(オフセットの違う値が混ざっても正しく並べるため)。
+- キャラで絞り込むときは、その人がそのキャラを使っていた試合だけで数える(PLAN.md 4.4節)。
 """
 
 import sqlite3
+from collections.abc import Collection
 from dataclasses import dataclass
 
+from er_encounter_search.core.character_match import CharacterChoice, sortChoices
 from er_encounter_search.core.normalize import normalizeNickname
 
 DEFAULT_LIMIT = 200
@@ -49,15 +52,38 @@ def escapeLike(text: str) -> str:
 
 
 def searchPlayers(
-    conn: sqlite3.Connection, query: str, *, exclude_bots: bool, limit: int = DEFAULT_LIMIT
+    conn: sqlite3.Connection,
+    query: str,
+    *,
+    exclude_bots: bool,
+    limit: int = DEFAULT_LIMIT,
+    character_nums: Collection[int] | None = None,
 ) -> list[PlayerSummary]:
-    """ニックネームの一部で検索し、ニックネーム単位の要約を返す。
+    """ニックネームの一部とキャラで検索し、ニックネーム単位の要約を返す。
 
+    character_nums を渡すと、その人がそのキャラのどれかを使っていた試合だけを数える
+    (味方と敵の回数、最後に会った日時も、その試合だけのもの)。空なら何も返さない。
     並び順は、入力と完全に一致する名前(正規化後)を先頭にし、残りは最後に会った日時の新しい順。
-    入力が空(正規化後)なら、何も返さない。
+    ニックネームの入力が空(正規化後)なら、キャラだけで探す。キャラも渡さなければ、何も返さない。
     """
     normalized = normalizeNickname(query)
-    if not normalized:
+    params: dict[str, object] = {
+        "normalized": normalized,
+        "exclude_bots": int(exclude_bots),
+        "limit": limit,
+    }
+    conditions = [BOT_FILTER]
+    if normalized:
+        conditions.append("e.nickname_norm LIKE '%' || :pattern || '%' ESCAPE '\\'")
+        params["pattern"] = escapeLike(normalized)
+    if character_nums is not None:
+        numbers = sorted(set(character_nums))
+        if not numbers:
+            return []
+        names = [f"character{index}" for index in range(len(numbers))]
+        conditions.append(f"e.character_num IN ({', '.join(':' + name for name in names)})")
+        params.update(zip(names, numbers, strict=True))
+    elif not normalized:
         return []
     rows = conn.execute(
         f"""
@@ -68,8 +94,7 @@ def searchPlayers(
                MAX(unixepoch(g.start_dtm))                 AS last_met_epoch,
                g.start_dtm                                 AS last_met
         FROM encounters e JOIN my_games g USING (game_id)
-        WHERE e.nickname_norm LIKE '%' || :pattern || '%' ESCAPE '\\'
-          AND {BOT_FILTER}
+        WHERE {" AND ".join(conditions)}
         GROUP BY e.nickname
         ORDER BY is_exact DESC, last_met_epoch DESC, e.nickname
         LIMIT :limit
@@ -77,17 +102,37 @@ def searchPlayers(
         # last_met は、MIN() と MAX() がクエリに1つだけなので、MAX(unixepoch(...)) が最大の行の
         # 値になる(SQLite の仕様)。is_exact に MAX() を使うと2つになり、どの行の値になるか
         # 決まらなくなるので、SUM() で数える。
-        {
-            "normalized": normalized,
-            "pattern": escapeLike(normalized),
-            "exclude_bots": int(exclude_bots),
-            "limit": limit,
-        },
+        params,
     ).fetchall()
     return [
         PlayerSummary(row["nickname"], row["ally_count"], row["enemy_count"], row["last_met"])
         for row in rows
     ]
+
+
+def listEncounterCharacters(
+    conn: sqlite3.Connection, *, exclude_bots: bool
+) -> list[CharacterChoice]:
+    """参加者が使っていたキャラ(キャラの欄の候補)を、名前の順に返す。
+
+    名前を取得していないキャラは、番号を名前の代わりにして、最後に並べる。
+    """
+    rows = conn.execute(
+        f"""
+        SELECT DISTINCT e.character_num, cn.name
+        FROM encounters e
+          LEFT JOIN game_names cn ON cn.kind = 'character' AND cn.code = e.character_num
+        WHERE e.character_num IS NOT NULL
+          AND {BOT_FILTER}
+        """,
+        {"exclude_bots": int(exclude_bots)},
+    ).fetchall()
+    choices = [
+        CharacterChoice(row["character_num"], row["name"] or str(row["character_num"]))
+        for row in rows
+    ]
+    named = {row["character_num"] for row in rows if row["name"]}
+    return sortChoices(choices, named=named)
 
 
 def listEncounters(

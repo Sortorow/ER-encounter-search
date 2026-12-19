@@ -1,6 +1,8 @@
 """プレイヤー検索のタブ。docs/PLAN.md 4.4節、docs/PLAN_STATS.md 2章。
 
 - 入力欄に文字を打つたびに、200ms 待ってから検索する(API は呼ばない)。
+- 入力欄は、ニックネームとキャラの2つ。キャラの欄は、文字を入れると候補を出す(PLAN.md 4.4節)。
+  絞り込みの決め方は core/character_match.py。キャラだけでも検索できる。
 - 左に見つかった人、右にその人と同じだった試合を出す。
 - 右の試合をダブルクリックするか Enter を押すと、「試合の履歴」のタブでその試合を開く
   (docs/PLAN_STATS.md 3.1節)。
@@ -12,8 +14,18 @@ from collections.abc import Callable
 from tkinter import ttk
 
 from er_encounter_search.config import AppConfig
+from er_encounter_search.core.character_match import (
+    CharacterChoice,
+    resolveCharacterFilter,
+    suggestCharacters,
+)
 from er_encounter_search.core.normalize import normalizeNickname
-from er_encounter_search.core.search_local import PlayerSummary, listEncounters, searchPlayers
+from er_encounter_search.core.search_local import (
+    PlayerSummary,
+    listEncounterCharacters,
+    listEncounters,
+    searchPlayers,
+)
 from er_encounter_search.display import (
     ENCOUNTER_LEGEND_LINES,
     formatCharacter,
@@ -23,13 +35,16 @@ from er_encounter_search.display import (
     formatRank,
     formatRelation,
 )
-from er_encounter_search.gui.widgets import makeTree
+from er_encounter_search.gui.widgets import SuggestEntry, makeTree
 from er_encounter_search.store import repo
 
 TAB_TITLE = "プレイヤー検索"
 SEARCH_DEBOUNCE_MS = 200
 # 検索結果に出す人数の上限(PLAN.md 4.3節)
 SEARCH_LIMIT = 200
+# 入力欄の幅(「0」の文字の数)。キャラの欄は、長めの名前(全角9文字ほど)が収まる幅
+NICKNAME_ENTRY_WIDTH = 24
+CHARACTER_ENTRY_WIDTH = 14
 
 SUMMARY_COLUMNS = (
     ("nickname", "ニックネーム", "ＷＷＷＷＷＷＷＷＷＷＷＷ", "w"),
@@ -49,8 +64,9 @@ DETAIL_COLUMNS = (
 
 NO_DATA_MESSAGE = "参加者のデータがありません。[同期] を押してください"
 EMPTY_QUERY_MESSAGE = (
-    "ニックネームの一部を入力してください(全角と半角、大文字と小文字は区別しません)"
+    "ニックネームかキャラの一部を入れてください(全角と半角などの違いは区別しません)"
 )
+NO_CHARACTER_MESSAGE = "キャラの欄に合うキャラがいません"
 NO_SELECTION_MESSAGE = "左の一覧で人を選ぶと、その人と同じだった試合を表示します"
 OPEN_GAME_HINT = (
     "右の試合をダブルクリック(または Enter)すると、「試合の履歴」で参加者全員を表示します"
@@ -81,6 +97,8 @@ class SearchTab:
         self._on_open_game = on_open_game
         self._search_after_id: str | None = None
         self._summaries: list[PlayerSummary] = []
+        # キャラの欄の候補(参加者が使っていたキャラ。検索のたびに DB から作り直す)
+        self._characters: list[CharacterChoice] = []
         self._selected_nickname: str | None = None
         self.frame = ttk.Frame(parent, padding=(8, 8, 8, 4))
         self._buildWidgets()
@@ -93,13 +111,26 @@ class SearchTab:
         # 上: 検索欄。右の空いたところに、試合を開く操作の案内(行を増やさないように、ここに置く)
         query_row = ttk.Frame(frame)
         query_row.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        query_row.columnconfigure(2, weight=1)
+        query_row.columnconfigure(4, weight=1)
         ttk.Label(query_row, text="ニックネーム:").grid(row=0, column=0, padx=(0, 4))
         self.query_var = tk.StringVar()
-        self.query_entry = ttk.Entry(query_row, textvariable=self.query_var, width=32)
+        self.query_entry = ttk.Entry(
+            query_row, textvariable=self.query_var, width=NICKNAME_ENTRY_WIDTH
+        )
         self.query_entry.grid(row=0, column=1)
         self.query_var.trace_add("write", self.onQueryChanged)
-        ttk.Label(query_row, text=OPEN_GAME_HINT).grid(row=0, column=2, sticky="e", padx=(12, 0))
+        ttk.Label(query_row, text="キャラ:").grid(row=0, column=2, padx=(12, 4))
+        # 候補は、タブの枠の中で、下の表に重ねて出す
+        self.character_input = SuggestEntry(
+            query_row,
+            frame,
+            width=CHARACTER_ENTRY_WIDTH,
+            get_suggestions=self.characterSuggestions,
+        )
+        self.character_input.entry.grid(row=0, column=3)
+        self.character_var = self.character_input.variable
+        self.character_var.trace_add("write", self.onQueryChanged)
+        ttk.Label(query_row, text=OPEN_GAME_HINT).grid(row=0, column=4, sticky="e", padx=(12, 0))
 
         # 下: 左に見つかった人、右にその人と同じだった試合
         paned = ttk.Panedwindow(frame, orient="horizontal")
@@ -148,6 +179,7 @@ class SearchTab:
     def disable(self) -> None:
         """DB を開けなかったときに、入力できないようにする。"""
         self.query_entry.configure(state="disabled")
+        self.character_input.setEnabled(False)
 
     def cancelPending(self) -> None:
         """待っている検索を取り消す(ウィンドウを閉じる前に呼ぶ)。"""
@@ -163,23 +195,40 @@ class SearchTab:
             self.frame.after_cancel(self._search_after_id)
         self._search_after_id = self.frame.after(SEARCH_DEBOUNCE_MS, self.runSearch)
 
+    def characterSuggestions(self, text: str) -> list[str]:
+        """キャラの欄の候補(入力が空なら全部)。"""
+        return [choice.label for choice in suggestCharacters(self._characters, text)]
+
     def runSearch(self) -> None:
         self._search_after_id = None
         conn = self._get_conn()
         if conn is None:
             return
+        exclude_bots = self._get_config().exclude_bots
+        self._characters = listEncounterCharacters(conn, exclude_bots=exclude_bots)
         query = self.query_var.get()
         if repo.countEncounters(conn) == 0:
             self.result_var.set(NO_DATA_MESSAGE)
             self._showSummaries([])
             return
-        if not normalizeNickname(query):
+        character_nums = resolveCharacterFilter(self._characters, self.character_var.get())
+        has_nickname = bool(normalizeNickname(query))
+        if character_nums is None and not has_nickname:
             self.result_var.set(EMPTY_QUERY_MESSAGE)
             self._showSummaries([])
             return
-        exclude_bots = self._get_config().exclude_bots
+        if character_nums == ():
+            self.result_var.set(NO_CHARACTER_MESSAGE)
+            self._showSummaries([])
+            return
         # 続きがあるかを知るため、1人多く取得する
-        found = searchPlayers(conn, query, exclude_bots=exclude_bots, limit=SEARCH_LIMIT + 1)
+        found = searchPlayers(
+            conn,
+            query,
+            exclude_bots=exclude_bots,
+            limit=SEARCH_LIMIT + 1,
+            character_nums=character_nums,
+        )
         summaries = found[:SEARCH_LIMIT]
         bot_note = "bot を除く" if exclude_bots else "bot を含む"
         if not summaries:
@@ -189,7 +238,11 @@ class SearchTab:
                 f"上位 {SEARCH_LIMIT} 人を表示しています({bot_note})。文字を足すと絞り込めます"
             )
         else:
-            self.result_var.set(f"{len(summaries)} 人({bot_note}。完全一致の名前が先頭)")
+            notes = [bot_note, "完全一致の名前が先頭" if has_nickname else "最後に会った順"]
+            if character_nums is not None:
+                # 左の回数は、そのキャラの試合だけ。右には、その人とのすべての試合を出す
+                notes.append("回数はそのキャラの試合")
+            self.result_var.set(f"{len(summaries)} 人({'。'.join(notes)})")
         self._showSummaries(summaries)
 
     def _showSummaries(self, summaries: list[PlayerSummary]) -> None:
