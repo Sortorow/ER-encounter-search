@@ -878,7 +878,7 @@ def forgetOwnStats(conn) -> None:
     """成績を保存する前の版で同期した DB と同じ状態にする。"""
     with db.transaction(conn):
         conn.execute("DELETE FROM my_game_stats")
-        repo.deleteMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE)
+        repo.deleteMeta(conn, repo.META_LIST_READ_VERSION)
 
 
 def testUpdateReportsOwnStatsFilledIntoExistingGames(configured, tk_root):
@@ -935,3 +935,40 @@ def testTacticalNamesFailureIsReportedUntilFixed(configured, tk_root):
     assert f"名前: 更新しました({SAMPLE_NAME_COUNTS_TEXT})" in app.status_var.get()
     harness.syncToEnd()
     assert "名前" not in app.status_var.get()
+
+
+# ---- API の仕様変更への備え(docs/PLAN_REFACTORING.md の R1) ----
+
+
+def makeChangedServer():
+    """一覧の1件と、詳細の1人の行が読めず、知らないキーが増えた偽のサーバー。"""
+    server = makeFixtureServer(only_detailed=True)
+    rows = server.games_by_nickname[FIXTURE_MY_NICKNAME]
+    unreadable = {**rows[0], "gameId": 9999, "newModeInfo": {"x": "SecretName"}}
+    del unreadable["teamNumber"]
+    rows.insert(0, unreadable)
+    detail = server.game_details[1003]
+    next(row for row in detail if row["nickname"] == "Player01")["nickname"] = ""
+    return server
+
+
+def testUnreadableRowsAreReportedInTheStatus(configured, tk_root):
+    harness = Harness(tk_root, makeChangedServer())
+    harness.syncToEnd()
+    status = harness.app.status_var.get()
+    assert status.startswith("同期が終わりました")
+    assert "自分の試合: 新規 2 件" in status
+    assert "試合 1 件と、参加者 延べ 1 人は、応答の形が想定外で読めませんでした" in status
+
+
+def testSettingsShowUnknownFieldsOnlyWhenThereAreSome(configured, tk_root):
+    harness = Harness(tk_root, makeChangedServer())
+    dialog = harness.openSettings()
+    assert dialog.unknown_fields_label is None
+    dialog.close()
+
+    harness.syncToEnd()
+    dialog = harness.openSettings()
+    text = dialog.unknown_fields_label.cget("text")
+    assert text == "1 件: newModeInfo(辞書)"
+    dialog.close()

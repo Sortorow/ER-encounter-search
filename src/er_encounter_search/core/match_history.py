@@ -215,7 +215,10 @@ def describeMissingParticipants(game: GameListItem, target_modes: Collection[int
         )
     if status == STATUS_FAILED:
         if game.detail_attempts >= DETAIL_MAX_ATTEMPTS:
-            return f"参加者の取得に {game.detail_attempts} 回失敗したので、取り直すのをやめました"
+            return (
+                f"参加者の取得に {game.detail_attempts} 回失敗しました。"
+                "[同期] を押すと、もう一度取り直します"
+            )
         return f"参加者の取得に失敗しました({game.detail_attempts} 回)。次の同期で取り直します"
     return "参加者をまだ取得していません。[最新の情報を取得] を押すと取得します"
 

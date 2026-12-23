@@ -280,7 +280,7 @@ def testMyPartySizeComesFromSavedStats(conn):
             None,
             DETAIL_MAX_ATTEMPTS,
             STATUS_FAILED,
-            f"{DETAIL_MAX_ATTEMPTS} 回失敗したので、取り直すのをやめました",
+            f"{DETAIL_MAX_ATTEMPTS} 回失敗しました。[同期] を押すと、もう一度取り直します",
         ),
     ],
 )

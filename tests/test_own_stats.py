@@ -8,6 +8,7 @@ from er_encounter_search.api.own_stats import (
     DETAIL_COUNT_KEYS,
     OWN_STATS_KEYS,
     extractOwnStats,
+    findUnknownFields,
     isAllowedValue,
     parseDetailCounts,
 )
@@ -113,3 +114,22 @@ def testParseDetailCounts(value, expected):
 def testUnreadableDetailCountsAreDropped():
     raw = {"killDetails": "broken", "deathDetails": '{"33":1}', "playerKill": 0}
     assert extractOwnStats(raw) == {"deathDetails": {"33": 1}, "playerKill": 0}
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["playerKill", "nickname", "killer2", "killerUserNum", "causeOfDeath3", "battleZone2Winner"],
+)
+def testKnownKeysAreNotReportedAsUnknown(key):
+    assert findUnknownFields({key: "x"}) == {}
+
+
+def testUnknownFieldsHaveOnlyNamesAndTypes():
+    raw = {"fooCount": 1, "fooRate": 0.5, "fooFlag": True, "fooText": "Name", "fooNone": None}
+    assert findUnknownFields(raw) == {
+        "fooCount": "int",
+        "fooRate": "float",
+        "fooFlag": "bool",
+        "fooText": "str",
+        "fooNone": "null",
+    }

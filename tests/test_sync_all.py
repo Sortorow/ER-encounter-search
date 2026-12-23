@@ -21,6 +21,7 @@ from er_encounter_search.core.sync_all import (
     GameNamesOutcome,
     SyncStepStarted,
     describeSyncError,
+    describeUnreadable,
     syncAll,
 )
 from er_encounter_search.store import db, repo
@@ -271,3 +272,26 @@ def testEventsDoNotContainApiKey(server, conn, downloads):
 )
 def testDescribeSyncError(error, expected):
     assert describeSyncError(error) == expected
+
+
+@pytest.mark.parametrize(
+    ("games", "participants", "expected"),
+    [
+        (0, 0, None),
+        (2, 0, "試合 2 件は、応答の形"),
+        (0, 3, "参加者 延べ 3 人は、応答の形"),
+        (2, 3, "試合 2 件と、参加者 延べ 3 人は、応答の形"),
+    ],
+)
+def testDescribeUnreadable(games, participants, expected):
+    message = describeUnreadable(games, participants)
+    assert message is None if expected is None else message.startswith(expected)
+
+
+def testFullSyncFetchesGivenUpGamesAgain(server, conn, downloads):
+    for _ in range(3):
+        runSync(server, conn, downloads)
+    result, _events = runSync(server, conn, downloads)
+    assert result.encounters.total == 0  # 詳細がない17件は、3回失敗してあきらめている
+    result, _events = runSync(server, conn, downloads, full=True)
+    assert result.encounters.total == 17

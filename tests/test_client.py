@@ -1,3 +1,4 @@
+from datetime import datetime
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -153,7 +154,7 @@ def testIterUserGamesPagesAndEncodesUserId():
     last_page = {key: value for key, value in PAGE2.items() if key != "next"}
     transport = QueuedTransport([jsonResponse(PAGE1), jsonResponse(last_page)])
     pages = list(makeClient(transport).iterUserGames("uid/with+chars="))
-    assert [[row.game_id for row in page] for page in pages] == [
+    assert [[row.game_id for row in page.rows] for page in pages] == [
         list(range(1020, 1010, -1)),
         list(range(1010, 1000, -1)),
     ]
@@ -185,8 +186,9 @@ def testIterUserGamesDetectsRepeatedCursor():
 
 def testGetGameReturnsAllRows():
     transport = QueuedTransport([jsonResponse(GAME_RANK)])
-    rows = makeClient(transport).getGame(1003)
-    assert len(rows) == 24
+    game_rows = makeClient(transport).getGame(1003)
+    assert len(game_rows.rows) == 24
+    assert game_rows.skipped == 0
     assert urlsplit(transport.calls[0][0]).path == "/v1/games/1003"
 
 
@@ -244,8 +246,104 @@ def testUserGamesRowsCarryOwnStatsButGameRowsDoNot():
     transport = QueuedTransport([jsonResponse(page), jsonResponse(game)])
     client = makeClient(transport)
 
-    (rows,) = list(client.iterUserGames("uid"))
+    (page_rows,) = list(client.iterUserGames("uid"))
+    rows = page_rows.rows
     assert all(row.own_stats is not None for row in rows)
     assert rows[0].own_stats["playerKill"] == FAKE_OWN_STATS["playerKill"]
     # 試合詳細の行(他人の行を含む)からは取り出さない
-    assert all(row.own_stats is None for row in client.getGame(1003))
+    assert all(row.own_stats is None for row in client.getGame(1003).rows)
+
+
+# ---- API の仕様変更への備え(docs/PLAN_REFACTORING.md の R1) ----
+
+
+@pytest.mark.parametrize("seconds", ["61", "86400", "1e300"])
+def testLongRetryAfterStopsWithoutWaiting(seconds):
+    clock = FakeClock()
+    transport = QueuedTransport([TransportResponse(429, "", {"retry-after": seconds})])
+    client = makeClient(transport, clock)
+    client._now = lambda: datetime.fromisoformat("2026-12-20T09:00:00+09:00")
+    with pytest.raises(ApiRateLimitError) as caught:
+        client.getUserId("Me")
+    assert clock.sleeps == []
+    assert len(transport.calls) == 1
+    if seconds == "86400":
+        assert "2026-12-21 09:00 ごろまで待つように" in str(caught.value)
+
+
+def testRetryAfterAtLimitIsStillWaited():
+    clock = FakeClock()
+    transport = QueuedTransport(
+        [TransportResponse(429, "", {"retry-after": "60"}), jsonResponse(NICKNAME_OK)]
+    )
+    makeClient(transport, clock).getUserId("Me")
+    assert clock.sleeps == [60.0]
+
+
+@pytest.mark.parametrize("value", ["inf", "nan", "-1", "Wed, 23 Dec 2026 00:00:00 GMT"])
+def testUnusableRetryAfterFallsBackToBackoff(value):
+    clock = FakeClock()
+    transport = QueuedTransport(
+        [TransportResponse(429, "", {"retry-after": value}), jsonResponse(NICKNAME_OK)]
+    )
+    makeClient(transport, clock).getUserId("Me")
+    assert clock.sleeps == [1.5]
+
+
+def withoutKey(row: dict, key: str) -> dict:
+    return {name: value for name, value in row.items() if name != key}
+
+
+def testUnreadableListRowIsSkippedAndCounted():
+    rows = [dict(row) for row in PAGE1["userGames"]]
+    rows[3] = withoutKey(rows[3], "teamNumber")
+    rows[5] = "broken"
+    transport = QueuedTransport([jsonResponse({"code": 200, "userGames": rows})])
+    (page,) = list(makeClient(transport).iterUserGames("uid"))
+    assert len(page.rows) == 8
+    assert page.skipped == 2
+    assert "teamNumber" in page.first_error
+
+
+def testUnreadablePageIsReturnedAndTheNextPageIsRead():
+    broken = [withoutKey(row, "teamNumber") for row in PAGE1["userGames"]]
+    transport = QueuedTransport(
+        [
+            jsonResponse({**PAGE1, "userGames": broken}),
+            jsonResponse(withoutKey(PAGE2, "next")),
+        ]
+    )
+    pages = list(makeClient(transport).iterUserGames("uid"))
+    assert [(len(page.rows), page.skipped) for page in pages] == [(0, 10), (10, 0)]
+
+
+def testGetGameSkipsUnreadableParticipant():
+    rows = [dict(row) for row in GAME_RANK["userGames"]]
+    rows[0]["nickname"] = ""
+    transport = QueuedTransport([jsonResponse({"code": 200, "userGames": rows})])
+    game_rows = makeClient(transport).getGame(1003)
+    assert (len(game_rows.rows), game_rows.skipped) == (23, 1)
+
+
+def testGetGameFailsWhenNoRowIsReadable():
+    rows = [withoutKey(row, "teamNumber") for row in GAME_RANK["userGames"]]
+    transport = QueuedTransport([jsonResponse({"code": 200, "userGames": rows})])
+    with pytest.raises(ApiResponseError, match="1つも読めませんでした.*teamNumber"):
+        makeClient(transport).getGame(1003)
+
+
+def testUnknownFieldsAreCollectedOnlyFromTheList():
+    rows = [withOwnStats(row) for row in PAGE1["userGames"]]
+    rows[1] = withoutKey({**rows[1], "newModeInfo": {"x": "SomeName"}}, "teamNumber")
+    game = [withOwnStats(row) for row in GAME_RANK["userGames"]]
+    transport = QueuedTransport(
+        [
+            jsonResponse({"code": 200, "userGames": rows}),
+            jsonResponse({"code": 200, "userGames": game}),
+        ]
+    )
+    client = makeClient(transport)
+    (page,) = list(client.iterUserGames("uid"))
+    # 読めない行からも集める。値は持たない
+    assert page.unknown_fields == {"unknownFutureKey": "int", "newModeInfo": "dict"}
+    assert client.getGame(1003).unknown_fields == {}

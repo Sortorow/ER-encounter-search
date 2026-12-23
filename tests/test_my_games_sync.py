@@ -1,7 +1,8 @@
 import pytest
 
+from er_encounter_search.api import models, own_stats
 from er_encounter_search.api.client import TransportResponse
-from er_encounter_search.api.errors import ApiAuthError
+from er_encounter_search.api.errors import ApiAuthError, ApiResponseError
 from er_encounter_search.api.own_stats import OWN_STATS_KEYS
 from er_encounter_search.core.my_games_sync import MyNicknameNotFoundError, syncMyGames
 from er_encounter_search.store import db, repo
@@ -29,6 +30,12 @@ def conn():
     connection.close()
 
 
+def readToEnd(conn) -> bool:
+    """今の読み方の版で、一覧を最後まで読み終えた記録があるか。"""
+    version = f"{models.PARSER_VERSION}.{own_stats.OWN_STATS_KEYS_VERSION}"
+    return repo.getMeta(conn, repo.META_LIST_READ_VERSION) == version
+
+
 def storedIds(conn) -> set[int]:
     return {row["game_id"] for row in conn.execute("SELECT game_id FROM my_games")}
 
@@ -41,7 +48,7 @@ def testInitialSyncReadsAllPages(conn):
     assert result.pages_read == 3
     assert result.backfill_done and not result.cancelled
     assert storedIds(conn) == set(range(1000000, 1000025))
-    assert repo.getMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE) == "1"
+    assert readToEnd(conn)
     assert repo.getMeta(conn, repo.META_LAST_SYNC_AT) == "T1"
     assert server.countRequests("/v1/user/nickname") == 1
     assert server.countRequests("/v1/user/games/uid/") == 3
@@ -70,7 +77,7 @@ def testRerunAfterInterruptedInitialSyncFetchesRemainingPages(conn):
     assert first.cancelled
     assert first.pages_read == 1
     assert len(storedIds(conn)) == 10
-    assert repo.getMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE) is None
+    assert not readToEnd(conn)
     assert repo.getMeta(conn, repo.META_LAST_SYNC_AT) is None
 
     # 新しい試合がなくても(1ページ目が全部既存でも)、初回が終わっていなければ最後まで読む
@@ -121,7 +128,7 @@ def testApiErrorMidwayKeepsSavedPages(conn):
     with pytest.raises(ApiAuthError):
         syncMyGames(makeClient(server), conn, MY_NICKNAME)
     assert len(storedIds(conn)) == 10
-    assert repo.getMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE) is None
+    assert not readToEnd(conn)
 
 
 def testProgressIsReportedPerPage(conn):
@@ -271,7 +278,7 @@ def forgetStats(conn) -> None:
     """成績を保存する前の版で同期した DB(バージョン3から上げた DB)と同じ状態にする。"""
     with db.transaction(conn):
         conn.execute("DELETE FROM my_game_stats")
-        repo.deleteMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE)
+        repo.deleteMeta(conn, repo.META_LIST_READ_VERSION)
 
 
 def testNewGamesAreSavedWithOwnStats(conn):
@@ -287,7 +294,7 @@ def testNewGamesAreSavedWithOwnStats(conn):
     assert set(saved) <= OWN_STATS_KEYS
     for key in (*FAKE_EXCLUDED_FIELDS, "gameId", "nickname", "startDtm", "characterNum"):
         assert key not in saved, key
-    assert repo.getMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE) == "1"
+    assert readToEnd(conn)
 
 
 def testUpdateFillsStatsOfExistingGamesByReadingToTheEnd(conn):
@@ -306,7 +313,7 @@ def testUpdateFillsStatsOfExistingGamesByReadingToTheEnd(conn):
     assert result.stats_filled == 25
     assert [(p.new_count, p.stats_filled) for p in progress] == [(3, 7), (3, 17), (3, 25)]
     assert statsIds(conn) == set(range(1000000, 1000028))
-    assert repo.getMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE) == "1"
+    assert readToEnd(conn)
 
     # 埋め終わった後は、今までどおり数ページで止まる
     server.requests.clear()
@@ -323,14 +330,14 @@ def testCancelledFillContinuesOnTheNextUpdate(conn):
     first = syncMyGames(makeClient(server), conn, MY_NICKNAME, should_cancel=lambda: True)
     assert first.cancelled
     assert first.stats_filled == 10
-    assert repo.getMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE) is None
+    assert not readToEnd(conn)
 
     # 1ページ目は埋め終わっているが、読み切るまでは止まらずに続きを埋める
     second = syncMyGames(makeClient(server), conn, MY_NICKNAME)
     assert second.pages_read == 3
     assert second.stats_filled == 15
     assert statsIds(conn) == set(range(1000000, 1000025))
-    assert repo.getMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE) == "1"
+    assert readToEnd(conn)
 
 
 def testStatsAreNotSavedForTheDeletedRange(conn):
@@ -369,3 +376,125 @@ def testRowWithoutStatsKeysIsSavedAsEmptyStats(conn):
     server.requests.clear()
     again = syncMyGames(makeClient(server), conn, MY_NICKNAME)
     assert again.pages_read == 1
+
+
+# ---- API の仕様変更への備え(docs/PLAN_REFACTORING.md の R1) ----
+
+
+def breakRow(row: dict) -> dict:
+    """必須の値(teamNumber)がない、読めない行にする。"""
+    return {key: value for key, value in row.items() if key != "teamNumber"}
+
+
+def testOneUnreadableRowDoesNotStopTheSync(conn):
+    games = makeGames(1000000, 30)
+    broken_id = games[12]["gameId"]
+    games[12] = breakRow(games[12])
+    server = FakeErServer({MY_NICKNAME: games})
+
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert result.pages_read == 3
+    assert result.unreadable_count == 1
+    assert result.backfill_done
+    assert storedIds(conn) == set(range(1000000, 1000030)) - {broken_id}
+
+    # 読めない行があっても、残りがすべて保存済みなら、差分は1ページ目で止まる
+    server.requests.clear()
+    assert syncMyGames(makeClient(server), conn, MY_NICKNAME).pages_read == 1
+
+
+def testNewParserVersionReadsSkippedGamesAgain(conn, monkeypatch):
+    games = makeGames(1000000, 30)
+    fixed = games[25]
+    games[25] = breakRow(fixed)
+    server = FakeErServer({MY_NICKNAME: games})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    games[25] = fixed  # 直した版のアプリで読めるようになったのと同じ状態
+
+    # 版が同じなら、差分は1ページ目で止まるので、3ページ目の試合には届かない
+    assert syncMyGames(makeClient(server), conn, MY_NICKNAME).new_game_ids == []
+    monkeypatch.setattr(models, "PARSER_VERSION", models.PARSER_VERSION + 1)
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert result.new_game_ids == [fixed["gameId"]]
+    assert result.pages_read == 3
+    assert syncMyGames(makeClient(server), conn, MY_NICKNAME).pages_read == 1
+
+
+def testPageOfOnlyUnreadableRowsDoesNotHideOlderGames(conn):
+    # 新しいモード(読めない行)だけを、10試合続けて遊んだ場合
+    games = makeGames(1000000, 25)
+    server = FakeErServer({MY_NICKNAME: games})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    games[:0] = [
+        *(breakRow(row) for row in makeGames(1000030, 10)),
+        *makeGames(1000025, 5),
+    ]
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert sorted(result.new_game_ids) == list(range(1000025, 1000030))
+    assert result.unreadable_count == 10
+
+
+@pytest.mark.parametrize(("count", "pages"), [(45, 3), (15, 2), (3, 1)])
+def testListWithoutAnyReadableRowIsAnError(conn, count, pages):
+    games = [breakRow(row) for row in makeGames(1000000, count)]
+    server = FakeErServer({MY_NICKNAME: games})
+    with pytest.raises(ApiResponseError, match="1行も読めませんでした.*teamNumber"):
+        syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    # 全部のページを読む前に止める。終わったことにはしない
+    assert server.countRequests("/v1/user/games/uid/") == pages
+    assert not readToEnd(conn)
+    assert repo.getMeta(conn, repo.META_LAST_SYNC_AT) is None
+
+
+def testNewStatsKeysAreFilledIntoSavedGames(conn, monkeypatch):
+    server = FakeErServer({MY_NICKNAME: makeGamesWithStats(1000000, 25)})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert "unknownFutureKey" not in repo.loadMyGameStats(conn, 1000000)
+
+    monkeypatch.setattr(
+        own_stats, "OWN_STATS_KEYS", own_stats.OWN_STATS_KEYS | {"unknownFutureKey"}
+    )
+    monkeypatch.setattr(own_stats, "OWN_STATS_KEYS_VERSION", own_stats.OWN_STATS_KEYS_VERSION + 1)
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert result.pages_read == 3
+    assert result.stats_filled == 25
+    saved = repo.loadMyGameStats(conn, 1000000)
+    assert saved["unknownFutureKey"] == 1
+    assert saved["playerKill"] == FAKE_OWN_STATS_SAVED["playerKill"]
+
+    again = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert (again.pages_read, again.stats_filled) == (1, 0)
+
+
+def testUnknownFieldNamesAreRecordedWithoutValues(conn):
+    games = [
+        withOwnStats(row, futureText="SecretPlayerName", futureList=[1])
+        for row in makeGames(1000000, 15)
+    ]
+    # キーの形が想定外のもの(キーに名前が入っているなど)は、名前も残さない
+    games[0]["ある人の名前"] = 1
+    syncMyGames(makeClient(FakeErServer({MY_NICKNAME: games})), conn, MY_NICKNAME)
+
+    assert repo.loadUnknownFields(conn) == {
+        "unknownFutureKey": "int",
+        "futureText": "str",
+        "futureList": "list",
+    }
+    dump = "\n".join(conn.iterdump())
+    assert "SecretPlayerName" not in dump
+    assert "ある人の名前" not in dump
+
+
+def testOldMarkersAreReplacedByTheVersion(conn):
+    server = FakeErServer({MY_NICKNAME: makeGamesWithStats(1000000, 25)})
+    syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    # この版より前のアプリで同期した DB と同じ状態にする
+    with db.transaction(conn):
+        repo.deleteMeta(conn, repo.META_LIST_READ_VERSION)
+        for key in repo.LEGACY_LIST_READ_KEYS:
+            repo.setMeta(conn, key, "1")
+
+    result = syncMyGames(makeClient(server), conn, MY_NICKNAME)
+    assert (result.pages_read, result.new_game_ids, result.stats_filled) == (3, [], 0)
+    assert readToEnd(conn)
+    assert [repo.getMeta(conn, key) for key in repo.LEGACY_LIST_READ_KEYS] == [None, None]

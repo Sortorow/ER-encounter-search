@@ -7,9 +7,11 @@ import pytest
 
 from er_encounter_search.config import AppConfig
 from er_encounter_search.gui.settings_dialog import (
+    MAX_UNKNOWN_FIELDS_SHOWN,
     SettingsError,
     SettingsForm,
     applySettingsForm,
+    describeUnknownFields,
     formatRate,
     formOf,
 )
@@ -117,3 +119,11 @@ def testFormOfMatchesUnchangedDialog():
     )
     assert formOf(AppConfig(target_modes=[3, 6])).selected_modes == frozenset({3})
     assert formOf(AppConfig()).my_nickname == ""
+
+
+def testDescribeUnknownFieldsLimitsTheNames():
+    assert describeUnknownFields({"b": "list", "a": "int"}) == "2 件: a(整数)、b(配列)"
+    many = {f"key{index:02d}": "newtype" for index in range(MAX_UNKNOWN_FIELDS_SHOWN + 3)}
+    text = describeUnknownFields(many)
+    assert text.startswith(f"{len(many)} 件: key00(newtype)、")
+    assert text.endswith("、ほか 3 件")

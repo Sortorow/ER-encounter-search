@@ -2,6 +2,9 @@
 
 - 項目: 自分のニックネーム、1秒あたりのリクエスト数、対象モード、bot を検索結果から除くか、
   APIキーの状態。
+- API の新しい項目: このアプリが知らないキーが API の応答に増えていたら、名前と型を出す(値は
+  保存していない)。なければ欄も出さない。作った人に知らせてもらうためのもの
+  (docs/PLAN_REFACTORING.md の R1-5)。
 - APIキーは、見つかったかどうかと、どこから読んだかだけを出す。値は表示せず、入力欄も作らない。
 - 1秒あたりのリクエスト数は、画面からは 0.1〜1.0(遅くする方向)だけを受け付ける。確認できている
   上限が毎秒1回のため。それより大きい値は CLI の config --rate-per-sec で設定し、画面ではその値を
@@ -22,7 +25,7 @@ import os
 import sqlite3
 import tkinter as tk
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -69,6 +72,17 @@ DELETION_OLDER = "older"
 DELETION_ALL = "all"
 DELETION_CONFIRM_TITLE = "データの削除"
 DATA_DIR_CONFIRM_TITLE = "保存先の変更"
+# API の新しい項目を、名前で出す数。これより多ければ、残りは数だけを出す
+MAX_UNKNOWN_FIELDS_SHOWN = 20
+FIELD_TYPE_LABELS = {
+    "int": "整数",
+    "float": "小数",
+    "bool": "真偽値",
+    "str": "文字列",
+    "list": "配列",
+    "dict": "辞書",
+    "null": "値なし",
+}
 DATA_DIR_NOTE = "設定ファイル(config.json)と DB(encounters.db)を置くフォルダです"
 
 type PreviewDeletion = Callable[[DeletionRange], DeletionSummary]
@@ -115,6 +129,17 @@ def openFolderInExplorer(folder: Path) -> None:
 def formatRate(rate_per_sec: float) -> str:
     """入力欄に出すリクエスト数(1.0 は「1」、0.5 は「0.5」)。"""
     return f"{rate_per_sec:g}"
+
+
+def describeUnknownFields(fields: Mapping[str, str]) -> str:
+    """API の新しい項目の一覧(「2 件: fooCount(整数)、barList(配列)」など)。"""
+    names = [
+        f"{key}({FIELD_TYPE_LABELS.get(type_name, type_name)})"
+        for key, type_name in sorted(fields.items())
+    ]
+    shown = "、".join(names[:MAX_UNKNOWN_FIELDS_SHOWN])
+    rest = len(names) - MAX_UNKNOWN_FIELDS_SHOWN
+    return f"{len(names)} 件: {shown}" + (f"、ほか {rest} 件" if rest > 0 else "")
 
 
 def formOf(config: AppConfig) -> SettingsForm:
@@ -185,6 +210,7 @@ class SettingsDialog:
         default_data_dir: Path,
         app_dir: Path,
         api_key_status: str,
+        unknown_fields: Mapping[str, str] | None = None,
         on_saved: Callable[[AppConfig], None],
         on_closed: Callable[[], None] | None = None,
         preview_deletion: PreviewDeletion | None = None,
@@ -211,6 +237,7 @@ class SettingsDialog:
         self._delete_data = delete_data
         self._confirm = confirm if confirm is not None else self._askYesNo
         self.closed = False
+        self.unknown_fields_label: ttk.Label | None = None
         self.license_dialog: LicenseDialog | None = None
 
         window = tk.Toplevel(parent)
@@ -237,7 +264,7 @@ class SettingsDialog:
         self.delete_button: ttk.Button | None = None
         self.data_dir_var = tk.StringVar(value=str(data_dir))
         self.data_dir_message_var = tk.StringVar()
-        self._buildWidgets(config, api_key_status)
+        self._buildWidgets(config, api_key_status, unknown_fields or {})
         if self.delete_button is not None:
             self.refreshDeletionPreview()
             for var in (self.deletion_mode_var, self.deletion_days_var):
@@ -246,7 +273,9 @@ class SettingsDialog:
         self._grab = GrabWhenVisible(window)
         self._grab.start()
 
-    def _buildWidgets(self, config: AppConfig, api_key_status: str) -> None:
+    def _buildWidgets(
+        self, config: AppConfig, api_key_status: str, unknown_fields: Mapping[str, str]
+    ) -> None:
         frame = ttk.Frame(self.window, padding=12)
         frame.grid(row=0, column=0, sticky="nsew")
         note_style = "Note.TLabel"
@@ -313,6 +342,15 @@ class SettingsDialog:
             row=row, column=1, sticky="w", pady=2
         )
         row += 1
+        if unknown_fields:
+            label("API の新しい項目:")
+            self.unknown_fields_label = ttk.Label(
+                frame, text=describeUnknownFields(unknown_fields), wraplength=wrap, justify="left"
+            )
+            self.unknown_fields_label.grid(row=row, column=1, sticky="w", pady=2)
+            row += 1
+            note("このアプリがまだ知らない項目です。値は保存していません")
+            row += 1
         row = self._buildDataDirWidgets(frame, row, wrap, note_style)
 
         if self._preview_deletion is not None and self._delete_data is not None:

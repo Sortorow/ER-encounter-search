@@ -3,6 +3,7 @@ from dataclasses import replace
 
 import pytest
 
+from er_encounter_search.api import own_stats
 from er_encounter_search.api.models import UserGameRow
 from er_encounter_search.api.own_stats import OWN_STATS_KEYS_VERSION
 from er_encounter_search.store import db, repo
@@ -187,7 +188,7 @@ def testMigrationFromVersion3AddsMyGameStats(tmp_path):
     with db.transaction(conn):
         repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
         repo.replaceEncounters(conn, 1, [makeEncounter(1, "Other")])
-        repo.setMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE, "1")
+        repo.setMeta(conn, "my_games_backfill_done", "1")
     downgradeTo(conn, 3)
     conn.close()
 
@@ -198,7 +199,7 @@ def testMigrationFromVersion3AddsMyGameStats(tmp_path):
         assert repo.countEncounters(conn) == 1
         assert repo.countMyGameStats(conn) == 0
         # 成績を埋めるための読み直しは、まだ終わっていない
-        assert repo.getMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE) is None
+        assert repo.getMeta(conn, repo.META_LIST_READ_VERSION) is None
     finally:
         conn.close()
 
@@ -209,7 +210,7 @@ def testMigrationFromVersion4MovesCharacterNamesToGameNames(tmp_path):
     game = replace(makeRow(1, "2026-12-10T21:00:00+09:00"), own_stats={"playerKill": 3})
     with db.transaction(conn):
         repo.insertMyGames(conn, [game], "x")
-        repo.insertMyGameStats(conn, [game], "x")
+        repo.saveMyGameStats(conn, [game], "x")
         repo.setMeta(conn, repo.META_L10N_PATH, "https://a.invalid/1.txt")
     downgradeTo(conn, 4)
     conn.executemany(
@@ -319,21 +320,21 @@ def testFindExistingGameIds():
     assert repo.findExistingGameIds(conn, []) == set()
 
 
-def testInsertMyGameStatsSkipsMissingAndKeepsSaved():
+def testSaveMyGameStatsSkipsMissingAndKeepsSaved():
     conn = db.openDb(":memory:")
     with_stats = replace(makeRow(1, "2026-12-10T21:00:00+09:00"), own_stats={"playerKill": 3})
     without = makeRow(2, "2026-12-10T22:00:00+09:00")
     with db.transaction(conn):
         repo.insertMyGames(conn, [with_stats, without], "x")
-        assert repo.insertMyGameStats(conn, [with_stats, without], "T1") == 1
+        assert repo.saveMyGameStats(conn, [with_stats, without], "T1") == 1
     assert repo.loadMyGameStats(conn, 1) == {"playerKill": 3}
     assert repo.loadMyGameStats(conn, 2) is None
-    assert repo.findGameIdsWithStats(conn, [1, 2, 3]) == {1}
+    assert repo.findGameIdsWithCurrentStats(conn, [1, 2, 3]) == {1}
 
-    # 保存済みの成績は上書きしない
+    # 今の版で保存済みの成績は上書きしない
     changed = replace(with_stats, own_stats={"playerKill": 9})
     with db.transaction(conn):
-        assert repo.insertMyGameStats(conn, [changed], "T2") == 0
+        assert repo.saveMyGameStats(conn, [changed], "T2") == 0
     assert repo.loadMyGameStats(conn, 1) == {"playerKill": 3}
     row = conn.execute("SELECT keys_version, fetched_at FROM my_game_stats").fetchone()
     assert (row["keys_version"], row["fetched_at"]) == (OWN_STATS_KEYS_VERSION, "T1")
@@ -344,10 +345,52 @@ def testMyGameStatsRequireGameAndAreDeletedWithIt():
     orphan = replace(makeRow(1, "2026-12-10T21:00:00+09:00"), own_stats={})
     with pytest.raises(sqlite3.IntegrityError):
         with db.transaction(conn):
-            repo.insertMyGameStats(conn, [orphan], "x")
+            repo.saveMyGameStats(conn, [orphan], "x")
     with db.transaction(conn):
         repo.insertMyGames(conn, [orphan], "x")
-        repo.insertMyGameStats(conn, [orphan], "x")
+        repo.saveMyGameStats(conn, [orphan], "x")
     assert repo.countMyGameStats(conn) == 1
     conn.execute("DELETE FROM my_games WHERE game_id = 1")
     assert repo.countMyGameStats(conn) == 0
+
+
+def testSaveMyGameStatsMergesIntoOlderVersion(monkeypatch):
+    conn = db.openDb(":memory:")
+    old = replace(
+        makeRow(1, "2026-12-10T21:00:00+09:00"),
+        own_stats={"playerKill": 3, "equipment": {"0": 101, "1": 202}},
+    )
+    with db.transaction(conn):
+        repo.insertMyGames(conn, [old], "x")
+        repo.saveMyGameStats(conn, [old], "T1")
+
+    monkeypatch.setattr(own_stats, "OWN_STATS_KEYS_VERSION", OWN_STATS_KEYS_VERSION + 1)
+    assert repo.findGameIdsWithCurrentStats(conn, [1]) == set()
+    new = replace(old, own_stats={"playerDeaths": 1, "equipment": {"0": 303}})
+    with db.transaction(conn):
+        assert repo.saveMyGameStats(conn, [new], "T2") == 1
+    # 今の応答にないキーは残し、あるキーは新しい値にする(辞書の中身は混ぜない)
+    assert repo.loadMyGameStats(conn, 1) == {
+        "playerKill": 3,
+        "playerDeaths": 1,
+        "equipment": {"0": 303},
+    }
+    row = conn.execute("SELECT keys_version, fetched_at FROM my_game_stats").fetchone()
+    assert (row["keys_version"], row["fetched_at"]) == (OWN_STATS_KEYS_VERSION + 1, "T2")
+    assert repo.findGameIdsWithCurrentStats(conn, [1]) == {1}
+
+
+def testUnknownFieldsAreMergedAndForgottenOnceKnown(monkeypatch):
+    conn = db.openDb(":memory:")
+    assert repo.loadUnknownFields(conn) == {}
+    repo.recordUnknownFields(conn, {})
+    assert repo.getMeta(conn, repo.META_UNKNOWN_FIELDS) is None  # 何もなければ書かない
+
+    repo.recordUnknownFields(conn, {"fooCount": "null", "barList": "list"})
+    repo.recordUnknownFields(conn, {"fooCount": "int", "barList": "dict"})
+    # null だったものだけ、後から分かった型にする
+    assert repo.loadUnknownFields(conn) == {"fooCount": "int", "barList": "list"}
+
+    # アプリの更新で許可リストに入ったキーは、もう出さない
+    monkeypatch.setattr(own_stats, "OWN_STATS_KEYS", own_stats.OWN_STATS_KEYS | {"fooCount"})
+    assert repo.loadUnknownFields(conn) == {"barList": "list"}

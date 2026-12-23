@@ -3,12 +3,22 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from er_encounter_search.api import models
 from er_encounter_search.api.client import TransportResponse
-from er_encounter_search.api.errors import ApiAuthError, ApiError, ApiRateLimitError
+from er_encounter_search.api.errors import (
+    ApiAuthError,
+    ApiError,
+    ApiRateLimitError,
+    ApiResponseError,
+)
 from er_encounter_search.api.models import parseUserGameRow
-from er_encounter_search.core.encounter_sync import DETAIL_MAX_ATTEMPTS, syncEncounters
+from er_encounter_search.core.encounter_sync import (
+    DETAIL_MAX_ATTEMPTS,
+    MAX_SHAPE_FAILURES,
+    syncEncounters,
+)
 from er_encounter_search.store import db, repo
-from fakes import FakeErServer, loadFixture, makeClient
+from fakes import FakeErServer, loadFixture, makeClient, makeGameRow
 
 MY_NICKNAME = "MyPlayer"
 TARGET_MODES = (2, 3)
@@ -321,3 +331,147 @@ def testSelectDetailTargets(conn):
 def testNoTargets(conn):
     result = runSync(conn, FakeErServer({}))
     assert (result.total, result.completed, result.cancelled) == (0, 0, False)
+
+
+# ---- API の仕様変更への備え(docs/PLAN_REFACTORING.md の R1) ----
+
+
+def withEmptyNickname(rows: list[dict]) -> list[dict]:
+    """自分ではない1人のニックネームを空にする(読めない行)。"""
+    rows = copy.deepcopy(rows)
+    next(row for row in rows if row["nickname"] == "Player01")["nickname"] = ""
+    return rows
+
+
+def makeSmallGame(game_id: int) -> list[dict]:
+    """自分(1位)と敵1人だけの試合詳細。"""
+    return [
+        makeGameRow(game_id, nickname=MY_NICKNAME, teamNumber=1, gameRank=1),
+        makeGameRow(game_id, nickname=f"Enemy{game_id}", teamNumber=2, gameRank=2),
+    ]
+
+
+def breakRows(rows: list[dict]) -> list[dict]:
+    return [{key: value for key, value in row.items() if key != "teamNumber"} for row in rows]
+
+
+@pytest.fixture
+def many_games(conn):
+    """同じモードの試合が8件ある DB と、その詳細を返すサーバー。番号が大きいほど新しい。"""
+    ids = list(range(1, 9))
+    rows = [makeGameRow(gid, nickname=MY_NICKNAME, teamNumber=1, gameRank=1) for gid in ids]
+    with db.transaction(conn):
+        repo.insertMyGames(conn, [parseUserGameRow(row) for row in rows], "T")
+    return FakeErServer({}, game_details={gid: makeSmallGame(gid) for gid in ids})
+
+
+def testUnreadableParticipantIsSkipped(conn):
+    insertMyGames(conn, [RANK_GAME_ID])
+    server = FakeErServer({}, game_details={RANK_GAME_ID: withEmptyNickname(RANK_ROWS)})
+    result = runSync(conn, server)
+
+    assert (result.completed, result.failed, result.unreadable_count) == (1, 0, 1)
+    assert statusOf(conn, RANK_GAME_ID) == ("complete", repo.DETAIL_ATTEMPTS_PARTIAL)
+    assert len(encountersOf(conn, RANK_GAME_ID)) == 22
+    # 同じ版のアプリでは同じ結果になるので、取り直さない(全体の同期でも)
+    assert runSync(conn, server).total == 0
+    assert runSync(conn, server, full=True).total == 0
+
+
+def testPartialGameIsRefetchedByNewParserVersion(conn, monkeypatch):
+    insertMyGames(conn, [RANK_GAME_ID])
+    server = FakeErServer({}, game_details={RANK_GAME_ID: withEmptyNickname(RANK_ROWS)})
+    runSync(conn, server)
+
+    # 取り直しに失敗しても、前に保存した参加者は残す
+    monkeypatch.setattr(models, "PARSER_VERSION", models.PARSER_VERSION + 1)
+    server.game_details.clear()
+    assert runSync(conn, server).failed == 1
+    assert statusOf(conn, RANK_GAME_ID) == ("complete", repo.DETAIL_ATTEMPTS_PARTIAL)
+    assert len(encountersOf(conn, RANK_GAME_ID)) == 22
+
+    monkeypatch.setattr(models, "PARSER_VERSION", models.PARSER_VERSION + 1)
+    server.game_details[RANK_GAME_ID] = RANK_ROWS
+    assert runSync(conn, server).completed == 1
+    assert statusOf(conn, RANK_GAME_ID) == ("complete", 0)
+    assert len(encountersOf(conn, RANK_GAME_ID)) == 23
+    assert runSync(conn, server).total == 0
+
+
+@pytest.mark.parametrize("reason", ["full", "version"])
+def testGivenUpGameIsFetchedAgain(conn, monkeypatch, reason):
+    insertMyGames(conn, [RANK_GAME_ID])
+    server = FakeErServer({}, game_details={RANK_GAME_ID: breakRows(RANK_ROWS)})
+    for _ in range(DETAIL_MAX_ATTEMPTS):
+        runSync(conn, server)
+    server.game_details[RANK_GAME_ID] = RANK_ROWS
+    assert runSync(conn, server).total == 0  # あきらめている
+
+    if reason == "version":
+        monkeypatch.setattr(models, "PARSER_VERSION", models.PARSER_VERSION + 1)
+    result = runSync(conn, server, full=reason == "full")
+    assert result.completed == 1
+    assert statusOf(conn, RANK_GAME_ID) == ("complete", 0)
+
+
+def testFormatChangeStopsWithoutGivingUpAnyGame(conn, many_games):
+    server = many_games
+    good = dict(server.game_details)
+    for game_id, rows in good.items():
+        server.game_details[game_id] = breakRows(rows)
+
+    for _ in range(DETAIL_MAX_ATTEMPTS + 1):
+        server.requests.clear()
+        with pytest.raises(ApiResponseError, match="仕様が変わった可能性"):
+            runSync(conn, server)
+        # 古い順に5件と、確かめるための最も新しい1件だけで止める
+        assert server.requestedGameIds() == [1, 2, 3, 4, 5, 8]
+    assert {statusOf(conn, game_id) for game_id in good} == {("none", 0)}
+
+    server.game_details.update(good)
+    assert runSync(conn, server).completed == 8
+
+
+def testFormatChangeIsNoticedWhenExactlyTheLimitIsLeft(conn, many_games):
+    for game_id in range(1, 9):
+        if game_id <= MAX_SHAPE_FAILURES:
+            many_games.game_details[game_id] = breakRows(many_games.game_details[game_id])
+        else:
+            conn.execute("DELETE FROM my_games WHERE game_id = ?", (game_id,))
+    with pytest.raises(ApiResponseError):
+        runSync(conn, many_games)
+    assert statusOf(conn, 1) == ("none", 0)
+
+
+def testBrokenOldGamesDoNotBlockNewerOnes(conn, many_games):
+    # 古い5件だけが読めない場合。最も新しい試合を読めるので、仕様の変更とはみなさない
+    for game_id in range(1, MAX_SHAPE_FAILURES + 1):
+        many_games.game_details[game_id] = breakRows(many_games.game_details[game_id])
+
+    result = runSync(conn, many_games)
+    assert many_games.requestedGameIds() == [1, 2, 3, 4, 5, 8, 6, 7]
+    assert (result.completed, result.failed) == (3, 5)
+    assert statusOf(conn, 1) == ("failed", 1)
+    assert statusOf(conn, 7) == ("complete", 0)
+
+
+def testCancelBeforeTheProbeDoesNotCountFailures(conn, many_games):
+    for game_id in range(1, 9):
+        many_games.game_details[game_id] = breakRows(many_games.game_details[game_id])
+    cancelled = runSync(
+        conn,
+        many_games,
+        should_cancel=lambda: len(many_games.requests) >= MAX_SHAPE_FAILURES,
+    )
+    assert cancelled.cancelled
+    assert statusOf(conn, 1) == ("none", 0)
+
+
+def testCancelledRunRetriesWithTheNewVersionNextTime(conn, many_games):
+    conn.execute("UPDATE my_games SET detail_status = 'failed', detail_attempts = 3")
+    # 版の記録がない DB(この版より前のアプリで同期したもの)でも、あきらめた試合を取り直す
+    first = runSync(conn, many_games, should_cancel=lambda: len(many_games.requests) >= 2)
+    assert (first.total, first.completed) == (8, 2)
+    assert repo.getMeta(conn, repo.META_DETAIL_READ_VERSION) is None
+    assert runSync(conn, many_games).completed == 6
+    assert repo.getMeta(conn, repo.META_DETAIL_READ_VERSION) == str(models.PARSER_VERSION)

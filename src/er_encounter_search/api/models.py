@@ -1,11 +1,21 @@
 """API レスポンスのうち、このツールで使うフィールドだけを持つデータ型。"""
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from er_encounter_search.api.errors import ApiResponseError
-from er_encounter_search.api.own_stats import extractOwnStats
+from er_encounter_search.api.own_stats import (
+    extractOwnStats,
+    findUnknownFields,
+    mergeUnknownFields,
+)
+
+# `userGames[]` の行の読み方の版。前は読めなかった行を読めるようにしたら上げる。上げると、次の同期で
+# - 試合一覧を最後まで読み直す(前に飛ばした試合を保存する。core/my_games_sync.py)
+# - 取得をあきらめた試合と、参加者の一部を読めなかった試合の詳細を取り直す(core/encounter_sync.py)
+PARSER_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -22,7 +32,7 @@ class UserGameRow:
     game_rank: int | None
     team_number: int
     pre_made: int | None
-    victory: int | None
+    victory: int | None  # 今は使っていないので、型が想定外でも行を捨てない
     give_up: int | None
     # bot の判定の候補(PLAN.md 2.1節)。補助的な値なので、型が想定外なら None にする
     ml_bot: bool | None = None
@@ -31,6 +41,17 @@ class UserGameRow:
     # 自分の行の成績(許可リストのキーだけ。PLAN_STATS.md 4.2節)。試合一覧の行でだけ取り出し、
     # 試合詳細の行(他人の行を含む)では None
     own_stats: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class GameRows:
+    """`userGames` を読んだ結果。形が想定と違って読めない行は飛ばし、数だけを残す。"""
+
+    rows: list[UserGameRow]
+    skipped: int = 0
+    first_error: str | None = None  # 最初に飛ばした行の、読めなかった理由
+    # 知らないキーの名前と型(自分の試合一覧の行のとき。api/own_stats.py)
+    unknown_fields: dict[str, str] = field(default_factory=dict)
 
 
 def normalizeStartDtm(value: Any) -> str:
@@ -105,10 +126,32 @@ def parseUserGameRow(raw: Any, *, with_own_stats: bool = False) -> UserGameRow:
         game_rank=_optionalInt(raw, "gameRank"),
         team_number=_requireInt(raw, "teamNumber"),
         pre_made=_optionalInt(raw, "preMade"),
-        victory=_optionalInt(raw, "victory"),
+        victory=_lenientInt(raw, "victory"),
         give_up=_optionalInt(raw, "giveUp"),
         ml_bot=_lenientBool(raw, "mlbot"),
         is_ml_bot=_lenientBool(raw, "isMLBot"),
         bot_level=_lenientInt(raw, "botLevel"),
         own_stats=extractOwnStats(raw) if with_own_stats else None,
     )
+
+
+def parseUserGameRows(raw_rows: Iterable[Any], *, with_own_stats: bool = False) -> GameRows:
+    """`userGames` の全部の行を読む。読めない行は飛ばす(1行のために、全体を失敗にしない)。
+
+    何行飛ばしたら仕様の変更とみなすかは、呼び出し側で決める。
+    """
+    rows: list[UserGameRow] = []
+    skipped = 0
+    first_error: str | None = None
+    unknown_fields: dict[str, str] = {}
+    for raw in raw_rows:
+        if with_own_stats and isinstance(raw, dict):
+            # 読めない行(新しいモードなど)にも、新しいキーが入っていることがある
+            unknown_fields = mergeUnknownFields(unknown_fields, findUnknownFields(raw))
+        try:
+            rows.append(parseUserGameRow(raw, with_own_stats=with_own_stats))
+        except ApiResponseError as error:
+            skipped += 1
+            if first_error is None:
+                first_error = str(error)
+    return GameRows(rows, skipped, first_error, unknown_fields)

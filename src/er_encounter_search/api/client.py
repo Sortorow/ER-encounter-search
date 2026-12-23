@@ -5,8 +5,10 @@ HTTP の呼び出しは _request() の1か所に集め、その中でレート�
 """
 
 import json
-from collections.abc import Iterator
+import math
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 from urllib.parse import quote, urlencode
 
@@ -19,13 +21,16 @@ from er_encounter_search.api.errors import (
     ApiRateLimitError,
     ApiResponseError,
 )
-from er_encounter_search.api.models import UserGameRow, parseUserGameRow
+from er_encounter_search.api.models import GameRows, parseUserGameRows
 from er_encounter_search.api.rate_limiter import Clock, SystemClock, TokenBucket
+from er_encounter_search.time_util import nowDatetime
 
 BASE_URL = "https://open-api.bser.io"
 DEFAULT_TIMEOUT_SEC = 30.0
 MAX_RETRIES_429 = 3
 RETRY_BACKOFF_SEC = (1.5, 3.0, 6.0)
+# 429 の Retry-After を、これより長くは待たない(待っている間は、キャンセルも効かないため)
+MAX_RETRY_AFTER_SEC = 60.0
 
 
 @dataclass(frozen=True)
@@ -75,7 +80,16 @@ def _parseRetryAfter(headers: dict[str, str]) -> float | None:
         seconds = float(value)
     except ValueError:
         return None
-    return seconds if seconds >= 0 else None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
+def _describeLongWait(wait_seconds: float, now: datetime) -> str:
+    """長く待つように言われたときの文。いつまでかを、日時で出す。"""
+    try:
+        until = f"{now + timedelta(seconds=wait_seconds):%Y-%m-%d %H:%M} ごろまで"
+    except OverflowError:
+        until = "とても長い間"
+    return f"429: API から、{until}待つように求められました"
 
 
 class ErApiClient:
@@ -89,6 +103,7 @@ class ErApiClient:
         clock: Clock | None = None,
         base_url: str = BASE_URL,
         timeout: float = DEFAULT_TIMEOUT_SEC,
+        now: Callable[[], datetime] = nowDatetime,
     ):
         self._api_key = api_key
         self.rate_limiter = rate_limiter
@@ -96,6 +111,7 @@ class ErApiClient:
         self.clock = clock if clock is not None else SystemClock()
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self._now = now
 
     def __repr__(self) -> str:
         # APIキーを repr に出さない
@@ -131,6 +147,10 @@ class ErApiClient:
                 wait_seconds = _parseRetryAfter(response.headers)
                 if wait_seconds is None:
                     wait_seconds = RETRY_BACKOFF_SEC[min(attempt, len(RETRY_BACKOFF_SEC) - 1)]
+                elif wait_seconds > MAX_RETRY_AFTER_SEC:
+                    raise ApiRateLimitError(
+                        f"{_describeLongWait(wait_seconds, self._now())}: {path}"
+                    )
                 self.clock.sleep(wait_seconds)
                 continue
             if code == 403:
@@ -167,11 +187,11 @@ class ErApiClient:
             raise ApiResponseError("user.userId がありません")
         return user_id
 
-    def iterUserGames(
-        self, user_id: str, start_cursor: str | None = None
-    ) -> Iterator[list[UserGameRow]]:
+    def iterUserGames(self, user_id: str, start_cursor: str | None = None) -> Iterator[GameRows]:
         """ユーザーの試合一覧を、ページ単位で返す。行には、そのユーザーの成績も入れる。
 
+        読めない行は飛ばして数える。1行も読めないページも、そのまま返す(止めるかどうかは
+        呼び出し側で決める。新しいモードの試合だけが並ぶこともあるため)。
         次のページは、呼び出し側が次の要素を求めたときに初めて取得する。
         """
         path = "/v1/user/games/uid/" + quote(user_id, safe="")
@@ -187,7 +207,7 @@ class ErApiClient:
                 raise ApiResponseError("userGames が配列ではありません")
             if not raw_rows:
                 return
-            yield [parseUserGameRow(raw, with_own_stats=True) for raw in raw_rows]
+            yield parseUserGameRows(raw_rows, with_own_stats=True)
 
             next_value = body.get("next")
             if next_value is None or next_value == "":
@@ -220,10 +240,18 @@ class ErApiClient:
             raise ApiResponseError(f"{meta_type} の data が配列ではありません")
         return [row for row in data if isinstance(row, dict)]
 
-    def getGame(self, game_id: int) -> list[UserGameRow]:
-        """試合の全参加者の行を取得する。成績は取り出さない(他人の行を含むため)。"""
+    def getGame(self, game_id: int) -> GameRows:
+        """試合の全参加者の行を取得する。成績は取り出さない(他人の行を含むため)。
+
+        読めない行は飛ばして数える。1行も読めなければ ApiResponseError。
+        """
         body = self._request(f"/v1/games/{int(game_id)}")
         raw_rows = body.get("userGames")
         if not isinstance(raw_rows, list) or not raw_rows:
             raise ApiResponseError(f"試合 {game_id} の userGames がありません")
-        return [parseUserGameRow(raw) for raw in raw_rows]
+        game_rows = parseUserGameRows(raw_rows)
+        if not game_rows.rows:
+            raise ApiResponseError(
+                f"試合 {game_id} の行を1つも読めませんでした({game_rows.first_error})"
+            )
+        return game_rows

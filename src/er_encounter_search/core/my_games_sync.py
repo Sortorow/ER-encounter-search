@@ -2,9 +2,10 @@
 
 読み方は2つある(画面のボタンと CLI のコマンドに対応する。PLAN.md 13章)。
 - 差分(full=False。画面の「最新の情報を取得」、CLI の update と sync-my-games)
-  - 停止条件は meta の my_games_backfill_done で切り替える。
-    - 1 のとき: ページ内の全行が「保存済み」か「削除した範囲」なら止める
-    - 1 でないとき(初回、または初回が中断された後): 最後のページまで読み、読み切ったら 1 にする
+  - 停止条件は、一覧を今の読み方の版で最後まで読んだことがあるか(meta の list_read_version)で
+    切り替える。
+    - あるとき: ページ内の全行が「保存済み」か「削除した範囲」なら止める
+    - ないとき(初回、初回が中断された後、アプリの更新で版が上がった後): 最後のページまで読む
   - データを削除した範囲(meta の deleted_before より前に始まった試合)は保存しない。
     削除した試合が、境目のページから戻ってこないようにするため。
 - 全体(full=True。画面の「同期」、CLI の sync)
@@ -13,22 +14,31 @@
 
 自分の成績(PLAN_STATS.md 4.2節、4.3節):
 - 新しい試合を保存するときに、その行の成績(own_stats)も my_game_stats に保存する。
-- すでにある試合で成績がまだないもの(成績を保存する前に取得した試合)にも、成績を埋める。
-- 差分でも、成績を埋めた試合があるページでは止まらない。また、meta の own_stats_backfill_done が
-  1 になるまで(成績を埋めるために一覧を最後まで読み切るまで)は、最後まで読む。途中でキャンセル
-  しても、次の差分で続きを埋めるため。
+- すでにある試合で、成績がまだないものと、古い許可リストの版で保存したものにも、成績を埋める。
+- 差分でも、成績を埋めた試合があるページでは止まらない。
+
+読めない行(API の仕様変更への備え。docs/PLAN_REFACTORING.md の R1):
+- 形が想定と違う行は飛ばし、数を結果に入れる。新しいモードの試合が1つあるだけで、ほかの試合まで
+  取れなくならないようにするため。1行も読めないページも飛ばして、次のページに進む。
+- 最初から1行も読めないまま MAX_UNREADABLE_PAGES ページ続いたら、仕様の変更とみなして止める。
+- 飛ばした試合は、アプリの更新で PARSER_VERSION が上がると、一覧を最後まで読み直して保存する。
 """
 
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
+from er_encounter_search.api import models, own_stats
 from er_encounter_search.api.client import ErApiClient
+from er_encounter_search.api.errors import ApiResponseError
 from er_encounter_search.api.models import UserGameRow
 from er_encounter_search.store import repo
 from er_encounter_search.store.db import transaction
 from er_encounter_search.time_util import nowIso
+
+# 1行も読めないページが最初からこれだけ続いたら、API の仕様が変わったとみなして止める
+MAX_UNREADABLE_PAGES = 3
 
 
 class MyNicknameNotFoundError(Exception):
@@ -51,17 +61,93 @@ class MyGamesSyncResult:
     new_game_ids: list[int]
     pages_read: int
     cancelled: bool
-    backfill_done: bool
+    backfill_done: bool  # 一覧を、今の読み方の版で最後まで読み終えているか
     # 削除した範囲にあったので保存しなかった試合の数(差分のとき)
     skipped_deleted: int = 0
     # 削除した範囲から取り直した試合の数(全体のとき。new_game_ids に含まれる)
     restored_count: int = 0
     # 成績を後から埋めた、すでにある試合の数(新しい試合の成績は含まない)
     stats_filled: int = 0
+    # 形が想定と違って読めなかった(保存していない)試合の数
+    unreadable_count: int = 0
+
+
+@dataclass
+class _Totals:
+    """読みながら足していく数。"""
+
+    new_game_ids: list[int] = field(default_factory=list)
+    pages_read: int = 0
+    rows_read: int = 0
+    skipped_deleted: int = 0
+    restored_count: int = 0
+    stats_filled: int = 0
+    unreadable_count: int = 0
+
+    def toProgress(self) -> MyGamesProgress:
+        return MyGamesProgress(
+            self.pages_read, self.rows_read, len(self.new_game_ids), self.stats_filled
+        )
+
+    def toResult(self, *, cancelled: bool, backfill_done: bool) -> MyGamesSyncResult:
+        return MyGamesSyncResult(
+            new_game_ids=self.new_game_ids,
+            pages_read=self.pages_read,
+            cancelled=cancelled,
+            backfill_done=backfill_done,
+            skipped_deleted=self.skipped_deleted,
+            restored_count=self.restored_count,
+            stats_filled=self.stats_filled,
+            unreadable_count=self.unreadable_count,
+        )
+
+
+@dataclass(frozen=True)
+class _PagePlan:
+    """1ページの行のうち、何をするか。"""
+
+    new_rows: list[UserGameRow]  # 保存する新しい試合
+    fill_rows: list[UserGameRow]  # すでにある試合で、成績を埋めるもの
+    deleted_count: int  # 保存していない試合のうち、削除した範囲にあるものの数
+
+    @property
+    def has_work(self) -> bool:
+        return bool(self.new_rows or self.fill_rows)
 
 
 def _isBefore(start_dtm: str, boundary: datetime | None) -> bool:
     return boundary is not None and datetime.fromisoformat(start_dtm) < boundary
+
+
+def _readVersion() -> str:
+    """一覧の読み方の版。行の読み方と、成績の許可リストのどちらが変わっても変わる。"""
+    return f"{models.PARSER_VERSION}.{own_stats.OWN_STATS_KEYS_VERSION}"
+
+
+def _planPage(
+    conn: sqlite3.Connection,
+    rows: list[UserGameRow],
+    *,
+    full: bool,
+    deleted_before: datetime | None,
+) -> _PagePlan:
+    """1ページの行を、保存する前の DB と比べて分ける。"""
+    page_ids = {row.game_id for row in rows}
+    existing_ids = repo.findExistingGameIds(conn, page_ids)
+    current_stats_ids = repo.findGameIdsWithCurrentStats(conn, page_ids)
+    unknown_rows = [row for row in rows if row.game_id not in existing_ids]
+    kept_rows = [row for row in unknown_rows if not _isBefore(row.start_dtm, deleted_before)]
+    return _PagePlan(
+        new_rows=unknown_rows if full else kept_rows,
+        fill_rows=[
+            row
+            for row in rows
+            if row.game_id in existing_ids
+            and row.game_id not in current_stats_ids
+            and row.own_stats is not None
+        ],
+        deleted_count=len(unknown_rows) - len(kept_rows),
+    )
 
 
 def syncMyGames(
@@ -87,85 +173,63 @@ def syncMyGames(
             "ニックネームが変わっていないか確認してください(メンテナンス中の可能性もあります)"
         )
 
-    backfill_done = repo.getMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE) == "1"
-    stats_backfill_done = repo.getMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE) == "1"
+    read_version = _readVersion()
+    backfill_done = repo.getMeta(conn, repo.META_LIST_READ_VERSION) == read_version
     deleted_before_text = repo.getMeta(conn, repo.META_DELETED_BEFORE)
     deleted_before = (
         datetime.fromisoformat(deleted_before_text) if deleted_before_text is not None else None
     )
-    read_to_end = full or not backfill_done or not stats_backfill_done
-    new_game_ids: list[int] = []
-    skipped_deleted = 0
-    restored_count = 0
-    stats_filled = 0
-    pages_read = 0
-    rows_read = 0
+    read_to_end = full or not backfill_done
+    totals = _Totals()
+    first_error: str | None = None
 
-    for page in client.iterUserGames(user_id):
-        pages_read += 1
-        rows_read += len(page)
-        page_ids = {row.game_id for row in page}
-        # 保存する前に、既存の行かどうかと、成績があるかを調べる(停止条件の判定に使う)
-        existing_ids = repo.findExistingGameIds(conn, page_ids)
-        ids_with_stats = repo.findGameIdsWithStats(conn, page_ids)
-        unknown_rows = [row for row in page if row.game_id not in existing_ids]
-        deleted_ids = {
-            row.game_id for row in unknown_rows if _isBefore(row.start_dtm, deleted_before)
-        }
-        new_rows: list[UserGameRow]
-        if full:
-            new_rows = unknown_rows
-            restored_count += len(deleted_ids)
-        else:
-            new_rows = [row for row in unknown_rows if row.game_id not in deleted_ids]
-            skipped_deleted += len(deleted_ids)
-        # すでにある試合で、成績がまだないもの
-        fill_rows = [
-            row
-            for row in page
-            if row.game_id in existing_ids
-            and row.game_id not in ids_with_stats
-            and row.own_stats is not None
-        ]
-        fetched_at = now()
-        with transaction(conn):
-            new_game_ids.extend(repo.insertMyGames(conn, new_rows, fetched_at=fetched_at))
-            repo.insertMyGameStats(conn, new_rows, fetched_at=fetched_at)
-            stats_filled += repo.insertMyGameStats(conn, fill_rows, fetched_at=fetched_at)
-
-        if on_progress is not None:
-            on_progress(MyGamesProgress(pages_read, rows_read, len(new_game_ids), stats_filled))
-
-        # 差分では、新しい試合も、成績を埋めた試合もないページに来たら止める
-        if not read_to_end and len(new_rows) == 0 and len(fill_rows) == 0:
-            break
-        if should_cancel():
-            return MyGamesSyncResult(
-                new_game_ids,
-                pages_read,
-                True,
-                backfill_done,
-                skipped_deleted,
-                restored_count,
-                stats_filled,
+    def raiseIfNothingIsReadable(min_pages: int) -> None:
+        if totals.unreadable_count and not totals.rows_read and totals.pages_read >= min_pages:
+            raise ApiResponseError(
+                f"自分の試合一覧を1行も読めませんでした({first_error})。"
+                "API の仕様が変わった可能性があります"
             )
 
+    for page in client.iterUserGames(user_id):
+        totals.pages_read += 1
+        totals.rows_read += len(page.rows)
+        totals.unreadable_count += page.skipped
+        first_error = first_error or page.first_error
+        plan = _planPage(conn, page.rows, full=full, deleted_before=deleted_before)
+        if full:
+            totals.restored_count += plan.deleted_count
+        else:
+            totals.skipped_deleted += plan.deleted_count
+        fetched_at = now()
+        with transaction(conn):
+            totals.new_game_ids.extend(
+                repo.insertMyGames(conn, plan.new_rows, fetched_at=fetched_at)
+            )
+            repo.saveMyGameStats(conn, plan.new_rows, fetched_at=fetched_at)
+            totals.stats_filled += repo.saveMyGameStats(conn, plan.fill_rows, fetched_at=fetched_at)
+            repo.recordUnknownFields(conn, page.unknown_fields)
+
+        if on_progress is not None:
+            on_progress(totals.toProgress())
+        raiseIfNothingIsReadable(MAX_UNREADABLE_PAGES)
+
+        # 差分では、新しい試合も、成績を埋めた試合もないページに来たら止める。
+        # 1行も読めなかったページでは、保存済みかどうか分からないので止めない
+        if not read_to_end and page.rows and not plan.has_work:
+            break
+        if should_cancel():
+            return totals.toResult(cancelled=True, backfill_done=backfill_done)
+
+    raiseIfNothingIsReadable(1)
     with transaction(conn):
         if read_to_end:
             # ここに来るのは最後のページまで読み切ったときだけ
-            repo.setMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE, "1")
-            repo.setMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE, "1")
+            repo.setMeta(conn, repo.META_LIST_READ_VERSION, read_version)
+            for key in repo.LEGACY_LIST_READ_KEYS:
+                repo.deleteMeta(conn, key)
             backfill_done = True
         if full:
             # API が返す分はすべて取り直したので、削除した範囲の記録は要らない
             repo.deleteMeta(conn, repo.META_DELETED_BEFORE)
         repo.setMeta(conn, repo.META_LAST_SYNC_AT, now())
-    return MyGamesSyncResult(
-        new_game_ids,
-        pages_read,
-        False,
-        backfill_done,
-        skipped_deleted,
-        restored_count,
-        stats_filled,
-    )
+    return totals.toResult(cancelled=False, backfill_done=backfill_done)

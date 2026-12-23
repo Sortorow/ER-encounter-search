@@ -85,6 +85,7 @@ from er_encounter_search.core.sync_all import (
     SyncStepStarted,
     describeSyncError,
     describeUnexpectedError,
+    describeUnreadable,
 )
 from er_encounter_search.display import (
     describeStaleSync,
@@ -452,6 +453,7 @@ class EncounterApp:
             app_dir=config_module.getAppRoot(),
             # キーの値は渡さない。見つかった場所の説明だけ
             api_key_status=describeApiKeyStatus(config),
+            unknown_fields=self._loadUnknownFields(),
             on_saved=self._onSettingsSaved,
             on_closed=self._onSettingsClosed,
             preview_deletion=self._previewDeletion,
@@ -461,6 +463,9 @@ class EncounterApp:
             choose_dir=self._choose_dir,
             open_folder=self._open_folder,
         )
+
+    def _loadUnknownFields(self) -> dict[str, str]:
+        return repo.loadUnknownFields(self.conn) if self.conn is not None else {}
 
     def _onSettingsSaved(self, config: AppConfig) -> None:
         self.config = config
@@ -741,6 +746,12 @@ class EncounterApp:
             lines.append("、".join(details))
         if encounters is not None and encounters.pending:
             lines.append("保留は進行中の試合です。次回の同期で取り直します")
+        unreadable = describeUnreadable(
+            my_games.unreadable_count if my_games is not None else 0,
+            encounters.unreadable_count if encounters is not None else 0,
+        )
+        if unreadable is not None:
+            lines.append(unreadable)
         lines.extend(self._sync_notes)
         return "\n".join(lines)
 

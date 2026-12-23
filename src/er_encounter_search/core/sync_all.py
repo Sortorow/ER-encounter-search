@@ -199,7 +199,12 @@ def syncAll(
         return finish(True)
     emit(SyncStepStarted(STEP_ENCOUNTERS, STEP_COUNT, f"試合詳細を取得します(対象モード: {modes})"))
     encounters = syncEncounters(
-        client, conn, target_modes=modes, should_cancel=should_cancel, on_progress=emit
+        client,
+        conn,
+        target_modes=modes,
+        full=full,
+        should_cancel=should_cancel,
+        on_progress=emit,
     )
     emit(encounters)
     return finish(encounters.cancelled)
@@ -210,6 +215,21 @@ def describeMyGamesStep(full: bool) -> str:
     if full:
         return "自分の試合一覧を、直近90日分すべて読み直します"
     return "自分の試合一覧の、新しい分を取得します"
+
+
+def describeUnreadable(games: int, participants: int) -> str | None:
+    """形が想定と違って読めなかった行があることを知らせる文。なければ None(CLI と GUI で共通)。"""
+    parts = []
+    if games:
+        parts.append(f"試合 {games} 件")
+    if participants:
+        parts.append(f"参加者 延べ {participants} 人")
+    if not parts:
+        return None
+    return (
+        f"{'と、'.join(parts)}は、応答の形が想定外で読めませんでした"
+        "(アプリの更新で読めることがあります)"
+    )
 
 
 def describeSyncError(error: Exception) -> str:

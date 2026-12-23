@@ -45,7 +45,7 @@ def addGame(
     with db.transaction(conn):
         repo.insertMyGames(conn, [my_row], "T")
         if own_stats is not None:
-            repo.insertMyGameStats(conn, [my_row], "T")
+            repo.saveMyGameStats(conn, [my_row], "T")
         if participants:
             repo.replaceEncounters(conn, game_id, [make(game_id) for make in participants])
             repo.setDetailStatus(conn, game_id, repo.DETAIL_COMPLETE)

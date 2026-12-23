@@ -106,3 +106,10 @@ def testUnexpectedOwnStatsDoNotFailTheRow():
     row = parseUserGameRow(raw, with_own_stats=True)
     assert row.game_id == firstRow()["gameId"]
     assert "playerKill" not in row.own_stats and "killDetails" not in row.own_stats
+
+
+def testUnexpectedVictoryDoesNotFailTheRow():
+    # 使っていない値なので、型が変わっても行は読める
+    raw = firstRow()
+    raw["victory"] = "won"
+    assert parseUserGameRow(raw).victory is None

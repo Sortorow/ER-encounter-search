@@ -45,7 +45,11 @@ from er_encounter_search.core.data_deletion import (
     describeTarget,
     previewDeletion,
 )
-from er_encounter_search.core.encounter_sync import EncounterProgress, EncounterSyncResult
+from er_encounter_search.core.encounter_sync import (
+    DETAIL_MAX_ATTEMPTS,
+    EncounterProgress,
+    EncounterSyncResult,
+)
 from er_encounter_search.core.my_games_sync import (
     MyGamesProgress,
     MyGamesSyncResult,
@@ -64,6 +68,7 @@ from er_encounter_search.core.sync_all import (
     SyncEvent,
     SyncStepStarted,
     describeSyncError,
+    describeUnreadable,
     syncAll,
 )
 from er_encounter_search.display import (
@@ -164,8 +169,15 @@ def printMyGamesResult(conn: sqlite3.Connection, result: MyGamesSyncResult) -> N
         print(f"  削除した範囲の試合 {result.restored_count} 件を取り直しました(新規に含みます)")
     if result.stats_filled:
         print(f"  すでにある試合 {result.stats_filled} 件に、自分の成績を埋めました")
+    printUnreadable(result.unreadable_count, 0)
     if not result.backfill_done:
-        print("初回の取得はまだ最後まで終わっていません。もう一度実行してください")
+        print("試合一覧をまだ最後まで読めていません。もう一度実行してください")
+
+
+def printUnreadable(games: int, participants: int) -> None:
+    message = describeUnreadable(games, participants)
+    if message is not None:
+        print(f"  {message}")
 
 
 def printDetailProgress(progress: EncounterProgress, rate_per_sec: float) -> None:
@@ -188,7 +200,11 @@ def printEncounterResult(conn: sqlite3.Connection, result: EncounterSyncResult) 
     if result.pending:
         print("  保留は進行中の試合です。次回の同期で取り直します")
     if result.failed:
-        print("  失敗した試合は、次回以降の同期で取り直します(3回失敗したものは取得しません)")
+        print(
+            "  失敗した試合は、次回以降の同期で取り直します"
+            f"({DETAIL_MAX_ATTEMPTS}回失敗したものは、sync のときだけ取り直します)"
+        )
+    printUnreadable(0, result.unreadable_count)
 
 
 def runSyncMyGames(args: argparse.Namespace) -> int:

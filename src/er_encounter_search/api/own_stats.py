@@ -15,17 +15,66 @@
 - 数値(整数、小数、真偽値)
 - 数値の配列
 - キーが数字の辞書で、値が数値か数値の配列
+
+許可リストにも、上の「残さないもの」にもないキーは、API に後から増えたものとみなす。名前と型だけを
+記録し、値は残さない(findUnknownFields。docs/PLAN_REFACTORING.md の R1-5)。
 """
 
 import json
 import math
+import re
 from typing import Any
 
-# 許可リストの版。キーを足したり減らしたりしたら上げる(保存した行が、どの版で取り出したかを区別する)
+# 許可リストの版。キーを足したときと、値の読み方(isAllowedValue など)を変えたときに上げる。
+# 上げると、次の同期で試合一覧を最後まで読み直し、古い版で保存した試合の成績を埋め直す
+# (core/my_games_sync.py)。埋め直せるのは、API が返す直近90日分だけ
 OWN_STATS_KEYS_VERSION = 1
 
 # JSON の文字列で返る、キャラの番号から回数への辞書(倒したキャラ、倒されたキャラ)
 DETAIL_COUNT_KEYS = frozenset({"killDetails", "deathDetails"})
+
+# 残さないと決めたキー(モジュールの説明を参照)。知らないキーとして記録しないために使う。
+# 末尾に数字が付いたもの(causeOfDeath2 など)も、同じ扱いにする
+EXCLUDED_KEYS = frozenset(
+    {
+        # my_games にあるもの
+        "nickname",
+        "gameId",
+        "matchingMode",
+        "matchingTeamMode",
+        "seasonId",
+        "characterNum",
+        "gameRank",
+        "teamNumber",
+        "startDtm",
+        # bot の印(isMLBot と botLevel は、試合詳細の行にだけある)
+        "mlbot",
+        "isMLBot",
+        "botLevel",
+        # 文字列
+        "language",
+        "serverName",
+        "placeOfStart",
+        "placeOfDeath",
+        "causeOfDeath",
+        "killDetail",
+        "experimentResultType",
+        "gimmickEvidenceLockerCount",
+        # キーが数字でない辞書
+        "creditSource",
+        # 使われていないとされたもの
+        "cobaltRandomPickRemoveCharacter",
+        "gainedNormalMmrKFactor",
+        "teamDownInAutoResurrection",
+        "teamDownDeactiveAutoResurrection",
+        "teamRepeatDownInAutoResurrection",
+        "teamRepeatDownDeactiveAutoResurrection",
+    }
+)
+EXCLUDED_KEY_PREFIX = "battleZone"
+EXCLUDED_KEY_PARTS = ("killer", "UserNum")
+# 記録してよいキーの名前。想定外の応答で、キーに名前などの値が入っていても残さないため
+_FIELD_NAME_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 OWN_STATS_KEYS = frozenset(
     {
@@ -376,3 +425,38 @@ def extractOwnStats(raw: dict[str, Any]) -> dict[str, Any]:
         if isAllowedValue(value):
             stats[key] = value
     return stats
+
+
+def isKnownKey(key: str) -> bool:
+    """許可リストにあるか、残さないと決めたキーか。"""
+    return (
+        key in OWN_STATS_KEYS
+        or key.rstrip("0123456789") in EXCLUDED_KEYS
+        or key.startswith(EXCLUDED_KEY_PREFIX)
+        or any(part in key for part in EXCLUDED_KEY_PARTS)
+    )
+
+
+def _typeName(value: Any) -> str:
+    return "null" if value is None else type(value).__name__
+
+
+def findUnknownFields(raw: dict[str, Any]) -> dict[str, str]:
+    """一覧の1行にある、知らないキーの名前と、値の型の名前(int、str など)を返す。
+
+    値は返さない(他人の名前が入りうるため)。
+    """
+    return {
+        key: _typeName(value)
+        for key, value in raw.items()
+        if _FIELD_NAME_PATTERN.fullmatch(key) and not isKnownKey(key)
+    }
+
+
+def mergeUnknownFields(base: dict[str, str], added: dict[str, str]) -> dict[str, str]:
+    """知らないキーの記録を合わせる。前の型を残す(null だったものだけ、分かった型にする)。"""
+    merged = dict(base)
+    for key, type_name in added.items():
+        if merged.get(key, "null") == "null":
+            merged[key] = type_name
+    return merged

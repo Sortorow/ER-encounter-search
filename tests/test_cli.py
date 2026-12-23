@@ -564,7 +564,7 @@ def testUpdateFillsOwnStatsOfExistingGames(fake_server, capsys):
     try:
         with db.transaction(conn):
             conn.execute("DELETE FROM my_game_stats")
-            repo.deleteMeta(conn, repo.META_OWN_STATS_BACKFILL_DONE)
+            repo.deleteMeta(conn, repo.META_LIST_READ_VERSION)
     finally:
         conn.close()
     fake_server.requests.clear()
@@ -575,3 +575,17 @@ def testUpdateFillsOwnStatsOfExistingGames(fake_server, capsys):
     assert fake_server.countRequests("/v1/user/games/uid/") == 2
     assert "(試合 10 件、新規 0 件、成績を埋めた試合 10 件)" in output
     assert "すでにある試合 20 件に、自分の成績を埋めました" in output
+
+
+def testSyncReportsUnreadableRows(fake_server, capsys):
+    rows = fake_server.games_by_nickname[MY_NICKNAME]
+    rows[4] = {key: value for key, value in rows[4].items() if key != "teamNumber"}
+    detail = [dict(row) for row in fake_server.game_details[1003]]
+    next(row for row in detail if row["nickname"] == "Player01")["nickname"] = ""
+    fake_server.game_details[1003] = detail
+
+    assert cli.main(["sync"]) == cli.EXIT_OK
+    output = capsys.readouterr().out
+    assert "自分の試合一覧: 新規 19 件" in output
+    assert "  試合 1 件は、応答の形が想定外で読めませんでした" in output
+    assert "  参加者 延べ 1 人は、応答の形が想定外で読めませんでした" in output

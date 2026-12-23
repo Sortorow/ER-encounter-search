@@ -6,12 +6,18 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from er_encounter_search.api import own_stats
 from er_encounter_search.api.models import UserGameRow
-from er_encounter_search.api.own_stats import OWN_STATS_KEYS_VERSION
 
-META_MY_GAMES_BACKFILL_DONE = "my_games_backfill_done"
-# 成績を後から埋めるために、試合一覧を最後まで読み切ったか(PLAN_STATS.md 4.3節)
-META_OWN_STATS_BACKFILL_DONE = "own_stats_backfill_done"
+# 試合一覧を最後まで読み切ったときの、読み方の版(core/my_games_sync.py)。今の版と違えば
+# (まだ読み切っていないときを含む)、次の同期で最後まで読む
+META_LIST_READ_VERSION = "list_read_version"
+# 上の版にまとめる前の印。もう読まないので、一覧を読み切ったときに消す
+LEGACY_LIST_READ_KEYS = ("my_games_backfill_done", "own_stats_backfill_done")
+# 試合詳細の取り直しを終えたときの、読み方の版(core/encounter_sync.py)
+META_DETAIL_READ_VERSION = "detail_read_version"
+# API に後から増えたキーの名前と型(JSON の辞書。値は残さない。api/own_stats.py)
+META_UNKNOWN_FIELDS = "unknown_fields"
 META_LAST_SYNC_AT = "last_sync_at"
 # 名前を取り出した言語データの URL。URL に版(日時)が入っているので、変わったら取り直す
 META_L10N_PATH = "l10n_path"
@@ -29,6 +35,8 @@ DETAIL_NONE = "none"
 DETAIL_PENDING = "pending"
 DETAIL_COMPLETE = "complete"
 DETAIL_FAILED = "failed"
+# detail_attempts は失敗した回数。complete の試合でこの値なら、参加者の一部の行を読めなかった印
+DETAIL_ATTEMPTS_PARTIAL = -1
 
 # 名前の辞書(game_names)の種類
 KIND_CHARACTER = "character"
@@ -47,6 +55,8 @@ class DetailTarget:
     start_dtm: str
     my_nickname: str
     my_team_number: int
+    # 取得済みだが、参加者の一部を読めなかったので取り直す試合か
+    is_partial: bool = False
 
 
 @dataclass(frozen=True)
@@ -194,46 +204,52 @@ def countMyGames(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) AS n FROM my_games").fetchone()["n"]
 
 
-def findGameIdsWithStats(conn: sqlite3.Connection, game_ids: Iterable[int]) -> set[int]:
-    """指定した game_id のうち、成績を保存済みのものを返す。"""
+def findGameIdsWithCurrentStats(conn: sqlite3.Connection, game_ids: Iterable[int]) -> set[int]:
+    """指定した game_id のうち、成績を今の許可リストの版で保存済みのものを返す。"""
     ids = list(set(game_ids))
     if not ids:
         return set()
     placeholders = ",".join("?" for _ in ids)
     rows = conn.execute(
-        f"SELECT game_id FROM my_game_stats WHERE game_id IN ({placeholders})", ids
+        "SELECT game_id FROM my_game_stats "
+        f"WHERE game_id IN ({placeholders}) AND keys_version >= ?",
+        (*ids, own_stats.OWN_STATS_KEYS_VERSION),
     ).fetchall()
     return {row["game_id"] for row in rows}
 
 
-def insertMyGameStats(
-    conn: sqlite3.Connection, rows: Iterable[UserGameRow], fetched_at: str
-) -> int:
+def saveMyGameStats(conn: sqlite3.Connection, rows: Iterable[UserGameRow], fetched_at: str) -> int:
     """試合の行の成績(own_stats)を保存し、保存した数を返す。
 
-    成績を取り出していない行(own_stats が None)と、保存済みの試合は飛ばす(上書きしない)。
+    成績を取り出していない行(own_stats が None)と、今の許可リストの版で保存済みの試合は飛ばす。
+    古い版で保存した試合は、新しい値を合わせる(今の応答にないキーも、前の値を残す)。
     試合が my_games にないと、外部キーの制約で失敗する。
     """
+    version = own_stats.OWN_STATS_KEYS_VERSION
     saved = 0
     for row in rows:
         if row.own_stats is None:
             continue
-        cursor = conn.execute(
+        existing = conn.execute(
+            "SELECT stats_json, keys_version FROM my_game_stats WHERE game_id = ?", (row.game_id,)
+        ).fetchone()
+        stats = row.own_stats
+        if existing is not None:
+            if existing["keys_version"] >= version:
+                continue
+            stats = {**json.loads(existing["stats_json"]), **stats}
+        conn.execute(
             """
             INSERT INTO my_game_stats(game_id, stats_json, keys_version, fetched_at)
             VALUES (?, ?, ?, ?)
-            ON CONFLICT(game_id) DO NOTHING
+            ON CONFLICT(game_id) DO UPDATE SET
+              stats_json = excluded.stats_json,
+              keys_version = excluded.keys_version,
+              fetched_at = excluded.fetched_at
             """,
-            (
-                row.game_id,
-                json.dumps(
-                    row.own_stats, ensure_ascii=False, separators=(",", ":"), sort_keys=True
-                ),
-                OWN_STATS_KEYS_VERSION,
-                fetched_at,
-            ),
+            (row.game_id, _toJson(stats), version, fetched_at),
         )
-        saved += cursor.rowcount
+        saved += 1
     return saved
 
 
@@ -249,13 +265,42 @@ def countMyGameStats(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) AS n FROM my_game_stats").fetchone()["n"]
 
 
+def loadUnknownFields(conn: sqlite3.Connection) -> dict[str, str]:
+    """API に後から増えたキーの名前と型を返す。今の版が知っているキーは除く。"""
+    text = getMeta(conn, META_UNKNOWN_FIELDS)
+    if text is None:
+        return {}
+    return {
+        key: type_name
+        for key, type_name in json.loads(text).items()
+        if not own_stats.isKnownKey(key)
+    }
+
+
+def recordUnknownFields(conn: sqlite3.Connection, fields: dict[str, str]) -> None:
+    """知らないキーの名前と型を、これまでの記録に足す。増えていなければ書かない。"""
+    recorded = loadUnknownFields(conn)
+    merged = own_stats.mergeUnknownFields(recorded, fields)
+    if merged != recorded:
+        setMeta(conn, META_UNKNOWN_FIELDS, _toJson(merged))
+
+
+def _toJson(value: dict[str, Any]) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
 def selectDetailTargets(
-    conn: sqlite3.Connection, target_modes: Iterable[int], max_attempts: int
+    conn: sqlite3.Connection,
+    target_modes: Iterable[int],
+    max_attempts: int,
+    *,
+    include_partial: bool = False,
 ) -> list[DetailTarget]:
     """試合詳細を取得する対象を、古い順に返す(PLAN.md 4.2節の手順2)。
 
     対象: モードが target_modes に含まれ、詳細がまだないか保留中、
     または失敗したが失敗回数が max_attempts 未満の試合。
+    include_partial が True なら、参加者の一部を読めなかった取得済みの試合も含める。
     """
     modes = sorted(set(target_modes))
     if not modes:
@@ -263,16 +308,35 @@ def selectDetailTargets(
     placeholders = ",".join("?" for _ in modes)
     rows = conn.execute(
         f"""
-        SELECT game_id, start_dtm, my_nickname, my_team_number
+        SELECT game_id, start_dtm, my_nickname, my_team_number,
+               detail_status = ? AS is_partial
         FROM my_games
         WHERE matching_mode IN ({placeholders})
-          AND (detail_status IN (?, ?) OR (detail_status = ? AND detail_attempts < ?))
+          AND (detail_status IN (?, ?)
+               OR (detail_status = ? AND detail_attempts < ?)
+               OR (? AND detail_status = ? AND detail_attempts = ?))
         ORDER BY unixepoch(start_dtm), game_id
         """,
-        (*modes, DETAIL_NONE, DETAIL_PENDING, DETAIL_FAILED, max_attempts),
+        (
+            DETAIL_COMPLETE,
+            *modes,
+            DETAIL_NONE,
+            DETAIL_PENDING,
+            DETAIL_FAILED,
+            max_attempts,
+            include_partial,
+            DETAIL_COMPLETE,
+            DETAIL_ATTEMPTS_PARTIAL,
+        ),
     ).fetchall()
     return [
-        DetailTarget(row["game_id"], row["start_dtm"], row["my_nickname"], row["my_team_number"])
+        DetailTarget(
+            row["game_id"],
+            row["start_dtm"],
+            row["my_nickname"],
+            row["my_team_number"],
+            bool(row["is_partial"]),
+        )
         for row in rows
     ]
 
@@ -318,6 +382,25 @@ def replaceEncounters(
 
 def setDetailStatus(conn: sqlite3.Connection, game_id: int, status: str) -> None:
     conn.execute("UPDATE my_games SET detail_status = ? WHERE game_id = ?", (status, game_id))
+
+
+def setDetailComplete(conn: sqlite3.Connection, game_id: int, *, partial: bool) -> None:
+    """詳細を取得済みにする。partial は、参加者の一部の行を読めなかったとき True。"""
+    conn.execute(
+        """
+        UPDATE my_games
+        SET detail_status = ?, detail_attempts = IIF(?, ?, MAX(detail_attempts, 0))
+        WHERE game_id = ?
+        """,
+        (DETAIL_COMPLETE, partial, DETAIL_ATTEMPTS_PARTIAL, game_id),
+    )
+
+
+def resetDetailFailures(conn: sqlite3.Connection) -> None:
+    """失敗した試合の失敗回数を0に戻す(あきらめた試合も、もう一度取得の対象にする)。"""
+    conn.execute(
+        "UPDATE my_games SET detail_attempts = 0 WHERE detail_status = ?", (DETAIL_FAILED,)
+    )
 
 
 def markDetailFailed(conn: sqlite3.Connection, game_id: int) -> None:

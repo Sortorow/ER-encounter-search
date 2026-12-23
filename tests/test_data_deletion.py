@@ -145,7 +145,7 @@ def testDeleteAllKeepsCharacterNamesAndLastSync(conn):
             conn, {repo.KIND_CHARACTER: {1: "ジャッキー"}}, "https://cdn.example.invalid/v1.txt"
         )
         repo.setMeta(conn, repo.META_LAST_SYNC_AT, "2026-12-15T11:00:00+09:00")
-        repo.setMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE, "1")
+        repo.setMeta(conn, repo.META_LIST_READ_VERSION, "1.1")
 
     summary = deleteData(conn, DeletionRange(None), NOW)
 
@@ -156,7 +156,7 @@ def testDeleteAllKeepsCharacterNamesAndLastSync(conn):
     assert repo.getMeta(conn, repo.META_DELETED_BEFORE) == "2026-12-15T12:00:00+09:00"
     assert repo.countCharacterNames(conn) == 1
     assert repo.getMeta(conn, repo.META_LAST_SYNC_AT) == "2026-12-15T11:00:00+09:00"
-    assert repo.getMeta(conn, repo.META_MY_GAMES_BACKFILL_DONE) == "1"
+    assert repo.getMeta(conn, repo.META_LIST_READ_VERSION) == "1.1"
 
 
 def testDeletedRangeRecordKeepsTheNewestCutoff(conn):
