@@ -6,16 +6,18 @@ from er_encounter_search.api.models import UserGameRow
 from er_encounter_search.core.character_match import CharacterChoice
 from er_encounter_search.core.normalize import normalizeNickname
 from er_encounter_search.core.search_local import (
+    listEncounterCharacters,
+    searchPlayers,
+)
+from er_encounter_search.store import db, game_repo, name_repo, participant_repo
+from er_encounter_search.store.participant_repo import (
     SORT_ALLY,
     SORT_ENEMY,
     SORT_LAST_MET,
     SORT_NICKNAME,
     escapeLike,
-    listEncounterCharacters,
     listEncounters,
-    searchPlayers,
 )
-from er_encounter_search.store import db, repo
 
 # 文字列として比べると順番が逆になる日時(G2 が最も新しいが、文字列では G1 より前)
 G1_START = "2026-12-10T21:00:00+09:00"  # 12:00 UTC
@@ -46,7 +48,7 @@ def encounter(game_id: int, nickname: str, relation: str = "enemy", **overrides)
         "bot_level": 0,
     }
     values.update(overrides)
-    return repo.EncounterRow(**values)
+    return participant_repo.EncounterRow(**values)
 
 
 def addGame(conn, game_id: int, start_dtm: str, rows, *, mode: int = 2, my_rank: int = 4):
@@ -65,8 +67,8 @@ def addGame(conn, game_id: int, start_dtm: str, rows, *, mode: int = 2, my_rank:
         give_up=0,
     )
     with db.transaction(conn):
-        repo.insertMyGames(conn, [my_row], "T")
-        repo.replaceEncounters(conn, game_id, [row(game_id) for row in rows])
+        game_repo.insertMyGames(conn, [my_row], "T")
+        participant_repo.replaceEncounters(conn, game_id, [row(game_id) for row in rows])
 
 
 def enc(nickname: str, relation: str = "enemy", **overrides):
@@ -211,8 +213,10 @@ def testListEncountersAddsCharacterNameWhenKnown(conn):
     ]
 
     with db.transaction(conn):
-        repo.replaceGameNames(
-            conn, {repo.KIND_CHARACTER: {19: "エマ", 88: "ビヒョン"}}, "https://a.invalid/1.txt"
+        name_repo.replaceGameNames(
+            conn,
+            {name_repo.KIND_CHARACTER: {19: "エマ", 88: "ビヒョン"}},
+            "https://a.invalid/1.txt",
         )
     details = listEncounters(conn, "Player01", exclude_bots=True)
     # 名前がない番号(新しいキャラクターなど)は None のまま。行は減らない
@@ -283,9 +287,9 @@ def testListEncounterCharactersByNameThenNumber(conn):
         ],
     )
     with db.transaction(conn):
-        repo.replaceGameNames(
+        name_repo.replaceGameNames(
             conn,
-            {repo.KIND_CHARACTER: {20: "ミジャナ", 30: "アカネ", 50: "カズマ", 60: "サクラ"}},
+            {name_repo.KIND_CHARACTER: {20: "ミジャナ", 30: "アカネ", 50: "カズマ", 60: "サクラ"}},
             "https://a.invalid/1.txt",
         )
 
@@ -371,7 +375,9 @@ def testSearchWorksWhileAnotherConnectionIsWriting(tmp_path):
         # 同期のスレッドが、トランザクションを開いたまま書いている途中
         writer.execute("BEGIN IMMEDIATE")
         try:
-            repo.replaceEncounters(writer, 1, [encounter(1, "Player01"), encounter(1, "Player02")])
+            participant_repo.replaceEncounters(
+                writer, 1, [encounter(1, "Player01"), encounter(1, "Player02")]
+            )
             started = time.monotonic()
             # 確定済みの内容で、待たずに答える(busy_timeout の5秒を待っていない)
             assert search(reader, "player") == ["Player01"]

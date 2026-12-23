@@ -7,7 +7,7 @@ import requests
 
 from er_encounter_search.api.errors import ApiAuthError, ApiError
 from er_encounter_search.core import game_names as cn
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, meta_repo, name_repo
 from fakes import (
     FAKE_L10N_SKILL_NAMES,
     FAKE_TACTICAL_NAMES,
@@ -39,12 +39,12 @@ SAMPLE_NAMES = {
 # tests/fixtures/l10n_sample.txt に入っているアイテム名
 SAMPLE_ITEMS = {101101: "はさみ"}
 SAMPLE_COUNTS = {
-    repo.KIND_CHARACTER: len(SAMPLE_NAMES),
-    repo.KIND_ITEM: len(SAMPLE_ITEMS),
-    repo.KIND_TRAIT: 0,
-    repo.KIND_SKILL: len(FAKE_L10N_SKILL_NAMES),
-    repo.KIND_MASTERY: 0,
-    repo.KIND_TACTICAL: len(FAKE_TACTICAL_NAMES),
+    name_repo.KIND_CHARACTER: len(SAMPLE_NAMES),
+    name_repo.KIND_ITEM: len(SAMPLE_ITEMS),
+    name_repo.KIND_TRAIT: 0,
+    name_repo.KIND_SKILL: len(FAKE_L10N_SKILL_NAMES),
+    name_repo.KIND_MASTERY: 0,
+    name_repo.KIND_TACTICAL: len(FAKE_TACTICAL_NAMES),
 }
 TACTICAL_REQUESTS = [
     "https://open-api.bser.io/v2/data/TacticalSkillSetGroup",
@@ -57,11 +57,11 @@ def testParseSampleFromRealData():
     # スキルの名前は、テスト用に足した偽の行。戦術スキルは言語データだけでは決まらないので入れない
     names = cn.parseGameNames(loadL10nSample().decode("utf-8"))
     assert names == {
-        repo.KIND_CHARACTER: SAMPLE_NAMES,
-        repo.KIND_ITEM: SAMPLE_ITEMS,
-        repo.KIND_TRAIT: {},
-        repo.KIND_SKILL: FAKE_L10N_SKILL_NAMES,
-        repo.KIND_MASTERY: {},
+        name_repo.KIND_CHARACTER: SAMPLE_NAMES,
+        name_repo.KIND_ITEM: SAMPLE_ITEMS,
+        name_repo.KIND_TRAIT: {},
+        name_repo.KIND_SKILL: FAKE_L10N_SKILL_NAMES,
+        name_repo.KIND_MASTERY: {},
     }
 
 
@@ -80,7 +80,7 @@ def testParseEdgeCases():
             "",
         ]
     )
-    assert cn.parseGameNames(text)[repo.KIND_CHARACTER] == {
+    assert cn.parseGameNames(text)[name_repo.KIND_CHARACTER] == {
         2: "アヤ(新)",
         3: "フィオラ",
         4: "マグヌス",
@@ -112,18 +112,18 @@ def testParseNamesOfEachKind():
         ]
     )
     assert cn.parseGameNames(text) == {
-        repo.KIND_CHARACTER: {1: "キャラA"},
-        repo.KIND_ITEM: {101101: "道具A", 202202: "道具B"},
-        repo.KIND_TRAIT: {7000001: "特性A"},
-        repo.KIND_SKILL: {1001100: "スキルA", 3006000: "武器スキルA"},
-        repo.KIND_MASTERY: {1: "武器A", 101: "熟練度A"},
+        name_repo.KIND_CHARACTER: {1: "キャラA"},
+        name_repo.KIND_ITEM: {101101: "道具A", 202202: "道具B"},
+        name_repo.KIND_TRAIT: {7000001: "特性A"},
+        name_repo.KIND_SKILL: {1001100: "スキルA", 3006000: "武器スキルA"},
+        name_repo.KIND_MASTERY: {1: "武器A", 101: "熟練度A"},
     }
 
 
 def testDownloadSendsNoHeadersAndReadsChunks():
     server = FakeDownloadServer({L10N_URL_V1: loadL10nSample()})
     text = cn.downloadL10nText(L10N_URL_V1, server)
-    assert cn.parseGameNames(text)[repo.KIND_CHARACTER] == SAMPLE_NAMES
+    assert cn.parseGameNames(text)[name_repo.KIND_CHARACTER] == SAMPLE_NAMES
     url, kwargs = server.calls[0]
     assert url == L10N_URL_V1
     # APIキーを含むヘッダーは渡さない
@@ -214,12 +214,12 @@ def testRefreshFirstTimeDownloadsAndStores(setup):
     api, downloads, conn = setup
     result = refresh(api, downloads, conn)
     assert result == cn.GameNamesResult(cn.NAMES_UPDATED, SAMPLE_COUNTS)
-    assert repo.loadCharacterNames(conn) == SAMPLE_NAMES
-    assert repo.loadGameNames(conn, repo.KIND_ITEM) == SAMPLE_ITEMS
-    assert repo.getMeta(conn, repo.META_L10N_PATH) == L10N_URL_V1
-    assert repo.getMeta(conn, repo.META_L10N_NAMES_VERSION) == str(cn.NAMES_VERSION)
-    assert repo.loadGameNames(conn, repo.KIND_TACTICAL) == FAKE_TACTICAL_NAMES
-    assert repo.getMeta(conn, repo.META_TACTICAL_NAMES_PENDING) is None
+    assert name_repo.loadCharacterNames(conn) == SAMPLE_NAMES
+    assert name_repo.loadGameNames(conn, name_repo.KIND_ITEM) == SAMPLE_ITEMS
+    assert meta_repo.getMeta(conn, meta_repo.META_L10N_PATH) == L10N_URL_V1
+    assert meta_repo.getMeta(conn, meta_repo.META_L10N_NAMES_VERSION) == str(cn.NAMES_VERSION)
+    assert name_repo.loadGameNames(conn, name_repo.KIND_TACTICAL) == FAKE_TACTICAL_NAMES
+    assert meta_repo.getMeta(conn, meta_repo.META_TACTICAL_NAMES_PENDING) is None
     # API は、言語データの URL(言語は Japanese)と、戦術スキルの表2つ。ダウンロードは1回
     assert api.requests == ["https://open-api.bser.io/v1/l10n/Japanese", *TACTICAL_REQUESTS]
     assert len(downloads.calls) == 1
@@ -245,11 +245,11 @@ def testRefreshWithNewUrlReplacesNames(setup):
     )
     result = refresh(api, downloads, conn)
     assert result.status == cn.NAMES_UPDATED
-    assert result.counts[repo.KIND_CHARACTER] == 2
-    assert result.counts[repo.KIND_ITEM] == 0
+    assert result.counts[name_repo.KIND_CHARACTER] == 2
+    assert result.counts[name_repo.KIND_ITEM] == 0
     # 古い名前は残さない
-    assert repo.loadCharacterNames(conn) == {1: "ジャッキー", 93: "新キャラ"}
-    assert repo.getMeta(conn, repo.META_L10N_PATH) == L10N_URL_V2
+    assert name_repo.loadCharacterNames(conn) == {1: "ジャッキー", 93: "新キャラ"}
+    assert meta_repo.getMeta(conn, meta_repo.META_L10N_PATH) == L10N_URL_V2
 
 
 def testRefreshKeepsExistingNamesWhenNewDataHasNone(setup):
@@ -259,9 +259,9 @@ def testRefreshKeepsExistingNamesWhenNewDataHasNone(setup):
     downloads.files[L10N_URL_V2] = b"Item/Name/1\xe2\x94\x83x"
     with pytest.raises(cn.GameNamesError):
         refresh(api, downloads, conn)
-    assert repo.loadCharacterNames(conn) == SAMPLE_NAMES
+    assert name_repo.loadCharacterNames(conn) == SAMPLE_NAMES
     # URL も更新しない(次回また取り直す)
-    assert repo.getMeta(conn, repo.META_L10N_PATH) == L10N_URL_V1
+    assert meta_repo.getMeta(conn, meta_repo.META_L10N_PATH) == L10N_URL_V1
 
 
 def testRefreshKeepsExistingNamesWhenDownloadFails(setup):
@@ -270,8 +270,8 @@ def testRefreshKeepsExistingNamesWhenDownloadFails(setup):
     api.l10n_paths["Japanese"] = L10N_URL_V2  # ダウンロード先にないので 404
     with pytest.raises(cn.GameNamesError):
         refresh(api, downloads, conn)
-    assert repo.loadCharacterNames(conn) == SAMPLE_NAMES
-    assert repo.getMeta(conn, repo.META_L10N_PATH) == L10N_URL_V1
+    assert name_repo.loadCharacterNames(conn) == SAMPLE_NAMES
+    assert meta_repo.getMeta(conn, meta_repo.META_L10N_PATH) == L10N_URL_V1
 
 
 def testRefreshDownloadsWhenNamesAreMissingEvenIfUrlIsSame(setup):
@@ -290,9 +290,9 @@ def testRefreshDownloadsWhenNameKindsChangedEvenIfUrlIsSame(setup, monkeypatch):
     monkeypatch.setattr(cn, "NAMES_VERSION", cn.NAMES_VERSION + 1)
     assert refresh(api, downloads, conn).status == cn.NAMES_UPDATED
     assert len(downloads.calls) == 2
-    assert repo.getMeta(conn, repo.META_L10N_NAMES_VERSION) == str(cn.NAMES_VERSION)
+    assert meta_repo.getMeta(conn, meta_repo.META_L10N_NAMES_VERSION) == str(cn.NAMES_VERSION)
 
-    repo.deleteMeta(conn, repo.META_L10N_NAMES_VERSION)
+    meta_repo.deleteMeta(conn, meta_repo.META_L10N_NAMES_VERSION)
     assert refresh(api, downloads, conn).status == cn.NAMES_UPDATED
     assert len(downloads.calls) == 3
     assert refresh(api, downloads, conn).status == cn.NAMES_UNCHANGED
@@ -300,7 +300,12 @@ def testRefreshDownloadsWhenNameKindsChangedEvenIfUrlIsSame(setup, monkeypatch):
 
 
 def testDescribeCounts():
-    counts = {repo.KIND_CHARACTER: 3, repo.KIND_ITEM: 10, repo.KIND_SKILL: 5, repo.KIND_MASTERY: 2}
+    counts = {
+        name_repo.KIND_CHARACTER: 3,
+        name_repo.KIND_ITEM: 10,
+        name_repo.KIND_SKILL: 5,
+        name_repo.KIND_MASTERY: 2,
+    }
     assert cn.describeCounts(counts) == (
         "キャラ 3 件、アイテム 10 件、特性 0 件、スキル 5 件、熟練度 2 件、戦術スキル 0 件"
     )
@@ -316,15 +321,15 @@ def testTacticalFailureKeepsOtherNamesAndRetriesOnlyTables(setup):
     # ほかの名前は保存し、戦術スキルの失敗だけを知らせる
     assert result.status == cn.NAMES_UPDATED
     assert result.tactical_error is not None
-    assert result.counts[repo.KIND_TACTICAL] == 0
-    assert repo.loadCharacterNames(conn) == SAMPLE_NAMES
-    assert repo.getMeta(conn, repo.META_L10N_PATH) == L10N_URL_V1
-    assert repo.getMeta(conn, repo.META_TACTICAL_NAMES_PENDING) == "1"
+    assert result.counts[name_repo.KIND_TACTICAL] == 0
+    assert name_repo.loadCharacterNames(conn) == SAMPLE_NAMES
+    assert meta_repo.getMeta(conn, meta_repo.META_L10N_PATH) == L10N_URL_V1
+    assert meta_repo.getMeta(conn, meta_repo.META_TACTICAL_NAMES_PENDING) == "1"
 
     # まだ表がない: ダウンロードはせず、表だけを取り直して、また失敗を知らせる
     result = refresh(api, downloads, conn)
     assert result == cn.GameNamesResult(
-        cn.NAMES_UNCHANGED, {**SAMPLE_COUNTS, repo.KIND_TACTICAL: 0}, result.tactical_error
+        cn.NAMES_UNCHANGED, {**SAMPLE_COUNTS, name_repo.KIND_TACTICAL: 0}, result.tactical_error
     )
     assert result.tactical_error is not None
     assert len(downloads.calls) == 1
@@ -339,8 +344,8 @@ def testTacticalFailureKeepsOtherNamesAndRetriesOnlyTables(setup):
         *TACTICAL_REQUESTS,
     ]
     assert len(downloads.calls) == 1
-    assert repo.loadGameNames(conn, repo.KIND_TACTICAL) == FAKE_TACTICAL_NAMES
-    assert repo.getMeta(conn, repo.META_TACTICAL_NAMES_PENDING) is None
+    assert name_repo.loadGameNames(conn, name_repo.KIND_TACTICAL) == FAKE_TACTICAL_NAMES
+    assert meta_repo.getMeta(conn, meta_repo.META_TACTICAL_NAMES_PENDING) is None
 
     # 埋まった後は、今までどおり表を取得しない(表がないときは、1つ目の表で止まっていた)
     assert refresh(api, downloads, conn).status == cn.NAMES_UNCHANGED
@@ -358,11 +363,11 @@ def testTacticalFailureAfterGameUpdateKeepsPreviousTacticalNames(setup):
     assert result.status == cn.NAMES_UPDATED
     assert "1件も" in result.tactical_error
     # ほかの名前は新しくなり、戦術スキルは前の名前が残る
-    assert repo.loadCharacterNames(conn) == {1: "ジャッキー"}
-    assert repo.loadGameNames(conn, repo.KIND_TACTICAL) == FAKE_TACTICAL_NAMES
-    assert result.counts[repo.KIND_TACTICAL] == len(FAKE_TACTICAL_NAMES)
-    assert repo.getMeta(conn, repo.META_L10N_PATH) == L10N_URL_V2
-    assert repo.getMeta(conn, repo.META_TACTICAL_NAMES_PENDING) == "1"
+    assert name_repo.loadCharacterNames(conn) == {1: "ジャッキー"}
+    assert name_repo.loadGameNames(conn, name_repo.KIND_TACTICAL) == FAKE_TACTICAL_NAMES
+    assert result.counts[name_repo.KIND_TACTICAL] == len(FAKE_TACTICAL_NAMES)
+    assert meta_repo.getMeta(conn, meta_repo.META_L10N_PATH) == L10N_URL_V2
+    assert meta_repo.getMeta(conn, meta_repo.META_TACTICAL_NAMES_PENDING) == "1"
 
 
 def testAuthErrorOnTacticalTablesSavesOtherNamesThenRaises(setup):
@@ -372,8 +377,8 @@ def testAuthErrorOnTacticalTablesSavesOtherNamesThenRaises(setup):
     with pytest.raises(ApiAuthError):
         refresh(api, downloads, conn)
     # このあとの同期も失敗するので止めるが、ほかの名前は保存してある
-    assert repo.loadCharacterNames(conn) == SAMPLE_NAMES
-    assert repo.getMeta(conn, repo.META_TACTICAL_NAMES_PENDING) == "1"
+    assert name_repo.loadCharacterNames(conn) == SAMPLE_NAMES
+    assert meta_repo.getMeta(conn, meta_repo.META_TACTICAL_NAMES_PENDING) == "1"
 
     # 取り直しのときの認証エラーも、そのまま送出する
     api.overrides[len(api.requests) + 2] = jsonResponse(
@@ -381,7 +386,7 @@ def testAuthErrorOnTacticalTablesSavesOtherNamesThenRaises(setup):
     )
     with pytest.raises(ApiAuthError):
         refresh(api, downloads, conn)
-    assert repo.getMeta(conn, repo.META_TACTICAL_NAMES_PENDING) == "1"
+    assert meta_repo.getMeta(conn, meta_repo.META_TACTICAL_NAMES_PENDING) == "1"
 
 
 def testMasteryCodesAreUniqueAndKeepTheGap():
@@ -397,7 +402,7 @@ def testRefreshPropagatesApiError(setup):
     with pytest.raises(ApiError):
         refresh(api, downloads, conn)
     assert downloads.calls == []
-    assert repo.countCharacterNames(conn) == 0
+    assert name_repo.countCharacterNames(conn) == 0
 
 
 def testRefreshNeverSendsKeyToDownloadHost(setup):

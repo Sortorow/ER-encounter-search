@@ -27,16 +27,16 @@ import requests
 from er_encounter_search.api.client import ErApiClient
 from er_encounter_search.api.errors import ApiAuthError, ApiError, ApiRateLimitError
 from er_encounter_search.core.tactical_names import TacticalNamesError, fetchTacticalNames
-from er_encounter_search.store import repo
+from er_encounter_search.store import meta_repo, name_repo
 from er_encounter_search.store.db import transaction
 
 L10N_LANGUAGE = "Japanese"
 # 名前の種類と、言語データのキーの形(この後に番号が続く)。番号は、試合の行の値と同じ
 NAME_KEY_PREFIXES = {
-    repo.KIND_CHARACTER: "Character/Name/",  # characterNum
-    repo.KIND_ITEM: "Item/Name/",  # equipment などのアイテムの番号
-    repo.KIND_TRAIT: "Trait/Name/",  # traitFirstCore、traitFirstSub、traitSecondSub
-    repo.KIND_SKILL: "Skill/Group/Name/",  # skillOrderInfo、skillLevelInfo のスキルの番号
+    name_repo.KIND_CHARACTER: "Character/Name/",  # characterNum
+    name_repo.KIND_ITEM: "Item/Name/",  # equipment などのアイテムの番号
+    name_repo.KIND_TRAIT: "Trait/Name/",  # traitFirstCore、traitFirstSub、traitSecondSub
+    name_repo.KIND_SKILL: "Skill/Group/Name/",  # skillOrderInfo、skillLevelInfo のスキルの番号
 }
 # 熟練度(武器など)の番号と、その英語の名前。番号は bestWeapon と masteryLevel のキーの値。
 # 公式リファレンス(2026-11-17 版)の 4.5節 MasteryCode の表から写した(12 は欠番)。
@@ -77,20 +77,20 @@ MASTERY_KEY_PREFIX = "MasteryType/"
 # 言語データのキーから熟練度の番号を引く表
 MASTERY_KEYS = {MASTERY_KEY_PREFIX + name: code for code, name in MASTERY_CODES.items()}
 # 言語データだけで決まる名前の種類
-L10N_NAME_KINDS = (*NAME_KEY_PREFIXES, repo.KIND_MASTERY)
+L10N_NAME_KINDS = (*NAME_KEY_PREFIXES, name_repo.KIND_MASTERY)
 # 名前の種類(表示の順)。戦術スキルは、ゲームデータの表も使って求める
-NAME_KINDS = (*L10N_NAME_KINDS, repo.KIND_TACTICAL)
+NAME_KINDS = (*L10N_NAME_KINDS, name_repo.KIND_TACTICAL)
 # 取り出す名前の種類の版。NAME_KEY_PREFIXES や MASTERY_CODES を変えたら上げる
 # (URL が同じでも取り直すため)。2: 熟練度を足した。3: 戦術スキルを足した
 NAMES_VERSION = 3
 # 結果の表示に使う、種類の呼び名
 KIND_LABELS = {
-    repo.KIND_CHARACTER: "キャラ",
-    repo.KIND_ITEM: "アイテム",
-    repo.KIND_TRAIT: "特性",
-    repo.KIND_SKILL: "スキル",
-    repo.KIND_MASTERY: "熟練度",
-    repo.KIND_TACTICAL: "戦術スキル",
+    name_repo.KIND_CHARACTER: "キャラ",
+    name_repo.KIND_ITEM: "アイテム",
+    name_repo.KIND_TRAIT: "特性",
+    name_repo.KIND_SKILL: "スキル",
+    name_repo.KIND_MASTERY: "熟練度",
+    name_repo.KIND_TACTICAL: "戦術スキル",
 }
 SEPARATOR = "┃"
 DOWNLOAD_TIMEOUT_SEC = (5.0, 60.0)  # (接続, 読み取り)
@@ -155,7 +155,7 @@ def parseGameNames(text: str) -> dict[str, dict[int, str]]:
             continue
         mastery_code = MASTERY_KEYS.get(key)
         if mastery_code is not None:
-            names[repo.KIND_MASTERY][mastery_code] = name
+            names[name_repo.KIND_MASTERY][mastery_code] = name
             continue
         for kind, prefix in NAME_KEY_PREFIXES.items():
             if not key.startswith(prefix):
@@ -174,7 +174,7 @@ def describeCounts(counts: dict[str, int]) -> str:
 
 
 def countSavedNames(conn: sqlite3.Connection) -> dict[str, int]:
-    return {kind: repo.countGameNames(conn, kind) for kind in NAME_KINDS}
+    return {kind: name_repo.countGameNames(conn, kind) for kind in NAME_KINDS}
 
 
 def downloadL10nText(
@@ -248,30 +248,30 @@ def refreshGameNames(
     l10n_path = client.getL10nPath(language)
     saved = countSavedNames(conn)
     if (
-        saved[repo.KIND_CHARACTER] > 0
-        and repo.getMeta(conn, repo.META_L10N_PATH) == l10n_path
-        and repo.getMeta(conn, repo.META_L10N_NAMES_VERSION) == str(NAMES_VERSION)
+        saved[name_repo.KIND_CHARACTER] > 0
+        and meta_repo.getMeta(conn, meta_repo.META_L10N_PATH) == l10n_path
+        and meta_repo.getMeta(conn, meta_repo.META_L10N_NAMES_VERSION) == str(NAMES_VERSION)
     ):
-        if repo.getMeta(conn, repo.META_TACTICAL_NAMES_PENDING) is None:
+        if meta_repo.getMeta(conn, meta_repo.META_TACTICAL_NAMES_PENDING) is None:
             return GameNamesResult(NAMES_UNCHANGED, saved)
         return _retryTacticalNames(client, conn, saved)
 
     with session_factory() as session:
         text = downloadL10nText(l10n_path, session)
     names = parseGameNames(text)
-    if not names[repo.KIND_CHARACTER]:
+    if not names[name_repo.KIND_CHARACTER]:
         raise GameNamesError("言語データにキャラクター名がありませんでした")
-    tactical = tryTacticalNames(client, names[repo.KIND_SKILL])
+    tactical = tryTacticalNames(client, names[name_repo.KIND_SKILL])
     with transaction(conn):
         if tactical.names is None:
             # 戦術スキルは前の名前を残し、次の同期で表だけを取り直す
-            names[repo.KIND_TACTICAL] = repo.loadGameNames(conn, repo.KIND_TACTICAL)
-            repo.setMeta(conn, repo.META_TACTICAL_NAMES_PENDING, "1")
+            names[name_repo.KIND_TACTICAL] = name_repo.loadGameNames(conn, name_repo.KIND_TACTICAL)
+            meta_repo.setMeta(conn, meta_repo.META_TACTICAL_NAMES_PENDING, "1")
         else:
-            names[repo.KIND_TACTICAL] = tactical.names
-            repo.deleteMeta(conn, repo.META_TACTICAL_NAMES_PENDING)
-        repo.replaceGameNames(conn, names, l10n_path)
-        repo.setMeta(conn, repo.META_L10N_NAMES_VERSION, str(NAMES_VERSION))
+            names[name_repo.KIND_TACTICAL] = tactical.names
+            meta_repo.deleteMeta(conn, meta_repo.META_TACTICAL_NAMES_PENDING)
+        name_repo.replaceGameNames(conn, names, l10n_path)
+        meta_repo.setMeta(conn, meta_repo.META_L10N_NAMES_VERSION, str(NAMES_VERSION))
     if tactical.fatal is not None:
         raise tactical.fatal
     return GameNamesResult(
@@ -288,12 +288,12 @@ def _retryTacticalNames(
 
     スキルの名前は DB に保存済みなので、言語データはダウンロードし直さない。
     """
-    tactical = tryTacticalNames(client, repo.loadGameNames(conn, repo.KIND_SKILL))
+    tactical = tryTacticalNames(client, name_repo.loadGameNames(conn, name_repo.KIND_SKILL))
     if tactical.fatal is not None:
         raise tactical.fatal
     if tactical.names is None:
         return GameNamesResult(NAMES_UNCHANGED, saved, tactical.error)
     with transaction(conn):
-        repo.replaceGameNamesOfKind(conn, repo.KIND_TACTICAL, tactical.names)
-        repo.deleteMeta(conn, repo.META_TACTICAL_NAMES_PENDING)
+        name_repo.replaceGameNamesOfKind(conn, name_repo.KIND_TACTICAL, tactical.names)
+        meta_repo.deleteMeta(conn, meta_repo.META_TACTICAL_NAMES_PENDING)
     return GameNamesResult(NAMES_UPDATED, countSavedNames(conn))

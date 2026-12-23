@@ -1,0 +1,21 @@
+# exe に入るライブラリと、exe を作る道具の版。exe は、いつもこの版で作る(scripts/build_exe.py が
+# 確かめる)。配った exe と同じものを作り直せるようにし、知らないうちに中身が変わるのを防ぐため。
+#
+# 版を上げるとき: 下の版を書き換え、`pip install -e ".[dev]" -c packaging/constraints-dev.txt` で
+# 入れ直し、`scripts/collect_licenses.py` でライセンス文を集め直して、テストと exe のビルドをする。
+
+# exe に入るもの
+requests==2.34.2
+urllib3==2.8.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+
+# exe を作るもの
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+altgraph==0.17.5
+packaging==26.4
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+setuptools==84.2.1

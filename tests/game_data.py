@@ -2,7 +2,7 @@
 
 from er_encounter_search.api.models import UserGameRow
 from er_encounter_search.core.normalize import normalizeNickname
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, game_repo, participant_repo
 
 MY_NICKNAME = "MyPlayer"
 # 開始日時を指定しないときの値
@@ -43,22 +43,24 @@ def addGame(
         own_stats=own_stats,
     )
     with db.transaction(conn):
-        repo.insertMyGames(conn, [my_row], "T")
+        game_repo.insertMyGames(conn, [my_row], "T")
         if own_stats is not None:
-            repo.saveMyGameStats(conn, [my_row], "T")
+            game_repo.saveMyGameStats(conn, [my_row], "T")
         if participants:
-            repo.replaceEncounters(conn, game_id, [make(game_id) for make in participants])
-            repo.setDetailStatus(conn, game_id, repo.DETAIL_COMPLETE)
+            participant_repo.replaceEncounters(
+                conn, game_id, [make(game_id) for make in participants]
+            )
+            game_repo.setDetailStatus(conn, game_id, game_repo.DETAIL_COMPLETE)
         if status is not None:
-            repo.setDetailStatus(conn, game_id, status)
+            game_repo.setDetailStatus(conn, game_id, status)
         for _ in range(failures):
-            repo.markDetailFailed(conn, game_id)
+            game_repo.markDetailFailed(conn, game_id)
 
 
 def player(nickname: str, relation: str, rank: int | None, team: int, **overrides):
     """addGame に渡す参加者。game_id は addGame が埋める。"""
 
-    def make(game_id: int) -> repo.EncounterRow:
+    def make(game_id: int) -> participant_repo.EncounterRow:
         values = {
             "game_id": game_id,
             "nickname": nickname,
@@ -74,6 +76,6 @@ def player(nickname: str, relation: str, rank: int | None, team: int, **override
             "bot_level": 0,
         }
         values.update(overrides)
-        return repo.EncounterRow(**values)
+        return participant_repo.EncounterRow(**values)
 
     return make

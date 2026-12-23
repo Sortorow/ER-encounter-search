@@ -2,22 +2,24 @@ import pytest
 
 from er_encounter_search.core.encounter_sync import DETAIL_MAX_ATTEMPTS
 from er_encounter_search.core.match_history import (
-    RELATION_SELF,
     STATUS_COMPLETE,
     STATUS_FAILED,
     STATUS_NONE,
     STATUS_NOT_TARGET,
     STATUS_PENDING,
-    CharacterCount,
-    describeMissingParticipants,
-    findMyGame,
-    gameFilters,
-    listMyCharacters,
-    listMyGames,
     listParticipants,
     participantStatus,
 )
-from er_encounter_search.store import db, repo
+from er_encounter_search.display import describeMissingParticipants
+from er_encounter_search.domain import RELATION_SELF
+from er_encounter_search.store import db, game_repo, name_repo
+from er_encounter_search.store.game_filter import GameFilter
+from er_encounter_search.store.game_repo import (
+    CharacterCount,
+    findMyGame,
+    listMyCharacters,
+    listMyGames,
+)
 from game_data import MY_NICKNAME, addGame, player
 
 TARGET_MODES = (2, 3)
@@ -48,7 +50,7 @@ def testListIsNewestFirstComparedAsTimes(conn):
     addGame(conn, 3, G3_START)
 
     # 文字列の順ではなく、時刻の順(G2、G1、G3)
-    assert gameIds(listMyGames(conn, modes=None, since=None)) == [2, 1, 3]
+    assert gameIds(listMyGames(conn, GameFilter())) == [2, 1, 3]
 
 
 def testListFiltersByMode(conn):
@@ -56,11 +58,11 @@ def testListFiltersByMode(conn):
     addGame(conn, 2, mode=3)
     addGame(conn, 3, mode=6)
 
-    assert sorted(gameIds(listMyGames(conn, modes=(2, 3), since=None))) == [1, 2]
-    assert gameIds(listMyGames(conn, modes=(3,), since=None)) == [2]
-    assert gameIds(listMyGames(conn, modes=(6,), since=None)) == [3]
-    assert sorted(gameIds(listMyGames(conn, modes=None, since=None))) == [1, 2, 3]
-    assert listMyGames(conn, modes=(), since=None) == []
+    assert sorted(gameIds(listMyGames(conn, GameFilter(modes=(2, 3), since=None)))) == [1, 2]
+    assert gameIds(listMyGames(conn, GameFilter(modes=(3,), since=None))) == [2]
+    assert gameIds(listMyGames(conn, GameFilter(modes=(6,), since=None))) == [3]
+    assert sorted(gameIds(listMyGames(conn, GameFilter()))) == [1, 2, 3]
+    assert listMyGames(conn, GameFilter(modes=(), since=None)) == []
 
 
 def testListFiltersBySinceIncludingTheBoundary(conn):
@@ -70,16 +72,18 @@ def testListFiltersBySinceIncludingTheBoundary(conn):
 
     # 境目は、オフセットが違っても同じ時刻なら含める
     since = "2026-12-08T03:00:00+00:00"
-    assert gameIds(listMyGames(conn, modes=None, since=since)) == [3, 2]
+    assert gameIds(listMyGames(conn, GameFilter(modes=None, since=since))) == [3, 2]
 
 
 def testListShowsMyCharacterNameWhenKnown(conn):
     addGame(conn, 1, G1_START, my_character=10)
     addGame(conn, 2, G2_START, my_character=99)
     with db.transaction(conn):
-        repo.replaceGameNames(conn, {repo.KIND_CHARACTER: {10: "ビヒョン"}}, "/l10n/x.txt")
+        name_repo.replaceGameNames(
+            conn, {name_repo.KIND_CHARACTER: {10: "ビヒョン"}}, "/l10n/x.txt"
+        )
 
-    games = {game.game_id: game for game in listMyGames(conn, modes=None, since=None)}
+    games = {game.game_id: game for game in listMyGames(conn, GameFilter())}
     assert games[1].my_character_name == "ビヒョン"
     # 名前を取得していない番号は None(画面では番号を出す)
     assert games[2].my_character_name is None
@@ -93,7 +97,7 @@ def testListFiltersByCharacterAndRank(conn):
     addGame(conn, 4, G3_START, my_character=10, my_rank=None)
 
     def ids(**filters) -> list[int]:
-        return sorted(gameIds(listMyGames(conn, modes=None, since=None, **filters)))
+        return sorted(gameIds(listMyGames(conn, GameFilter(**filters))))
 
     assert ids(character_num=10) == [1, 2, 4]
     assert ids(character_num=12) == []
@@ -101,19 +105,6 @@ def testListFiltersByCharacterAndRank(conn):
     assert ids(max_rank=1) == [1]
     assert ids(max_rank=3) == [1, 3]
     assert ids(character_num=10, max_rank=3) == [1]
-
-
-def testGameFilters():
-    assert gameFilters(modes=None, since=None) == ("", [])
-    assert gameFilters(modes=(), since=None) is None
-    where, params = gameFilters(
-        modes=(3, 2, 3), since="2026-12-01T00:00:00+09:00", character_num=10, max_rank=3
-    )
-    assert where == (
-        "WHERE g.matching_mode IN (?,?) AND unixepoch(g.start_dtm) >= unixepoch(?)"
-        " AND g.my_character_num = ? AND g.my_game_rank <= ?"
-    )
-    assert params == [2, 3, "2026-12-01T00:00:00+09:00", 10, 3]
 
 
 def testMyCharactersAreOrderedByGames(conn):
@@ -124,21 +115,23 @@ def testMyCharactersAreOrderedByGames(conn):
     addGame(conn, 5, "2026-08-01T21:00:00+09:00", my_character=11)
     addGame(conn, 6, "2026-08-02T21:00:00+09:00", my_character=11)
     with db.transaction(conn):
-        repo.replaceGameNames(conn, {repo.KIND_CHARACTER: {11: "キャラB"}}, "/l10n/x.txt")
+        name_repo.replaceGameNames(conn, {name_repo.KIND_CHARACTER: {11: "キャラB"}}, "/l10n/x.txt")
 
     # 試合の多い順。同じ数なら番号の順。名前を取得していない番号は None
-    assert listMyCharacters(conn, modes=None, since=None) == [
+    assert listMyCharacters(conn, GameFilter()) == [
         CharacterCount(11, "キャラB", 3),
         CharacterCount(12, None, 2),
         CharacterCount(10, None, 1),
     ]
     since = "2026-12-01T00:00:00+09:00"
-    assert listMyCharacters(conn, modes=(2, 3), since=since) == [
+    assert listMyCharacters(conn, GameFilter(modes=(2, 3), since=since)) == [
         CharacterCount(12, None, 2),
         CharacterCount(11, "キャラB", 1),
     ]
-    assert listMyCharacters(conn, modes=(6,), since=None) == [CharacterCount(10, None, 1)]
-    assert listMyCharacters(conn, modes=(), since=None) == []
+    assert listMyCharacters(conn, GameFilter(modes=(6,), since=None)) == [
+        CharacterCount(10, None, 1)
+    ]
+    assert listMyCharacters(conn, GameFilter(modes=(), since=None)) == []
 
 
 def testFindMyGame(conn):
@@ -235,8 +228,8 @@ def testParticipantsMarkBotsEvenWhenOnlyOneFlagIsSet(conn):
 def testParticipantsShowCharacterNames(conn):
     addGame(conn, 1, my_character=10, participants=[player("P", "enemy", 1, team=2)])
     with db.transaction(conn):
-        repo.replaceGameNames(
-            conn, {repo.KIND_CHARACTER: {10: "ビヒョン", 20: "アヤ"}}, "/l10n/x.txt"
+        name_repo.replaceGameNames(
+            conn, {name_repo.KIND_CHARACTER: {10: "ビヒョン", 20: "アヤ"}}, "/l10n/x.txt"
         )
 
     names = {p.nickname: p.character_name for p in listParticipants(conn, 1)}
@@ -270,10 +263,10 @@ def testMyPartySizeComesFromSavedStats(conn):
 @pytest.mark.parametrize(
     ("mode", "status", "failures", "expected", "reason_part"),
     [
-        (2, repo.DETAIL_COMPLETE, 0, STATUS_COMPLETE, None),
+        (2, game_repo.DETAIL_COMPLETE, 0, STATUS_COMPLETE, None),
         (2, None, 0, STATUS_NONE, "まだ取得していません"),
         (6, None, 0, STATUS_NOT_TARGET, "Cobalt は「設定」の「対象モード」に"),
-        (2, repo.DETAIL_PENDING, 0, STATUS_PENDING, "保留"),
+        (2, game_repo.DETAIL_PENDING, 0, STATUS_PENDING, "保留"),
         (2, None, 1, STATUS_FAILED, "失敗しました(1 回)。次の同期で取り直します"),
         (
             2,

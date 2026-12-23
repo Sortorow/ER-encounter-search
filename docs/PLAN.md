@@ -54,10 +54,12 @@
 | 正規化 | `unicodedata`(標準) | |
 | GUI | `tkinter` / `ttk`(標準) | 必要な画面は検索欄、表2つ、進捗バーだけなので標準で足りる。見た目を良くしたい場合は PySide6 に差し替える(6.12.0 で Python 3.15 に「初期対応」) |
 | APIキーの保管 | ファイル `data/private/my_x_api_key.txt` | 環境変数 `ER_API_KEY` があればそちらを優先する。読み込みの仕様は2.3節 |
-| 仮想環境 | `.venv`(`python -m venv .venv`) | 依存ライブラリはここに入れる(`pip install -e ".[dev]"`) |
+| 仮想環境 | `.venv`(`python -m venv .venv`) | 依存ライブラリはここに入れる(`pip install -e ".[dev]" -c packaging/constraints-dev.txt`) |
 | テスト | `pytest` | HTTP は自作のフェイクで差し替える(2.3節) |
 | exe 化 | PyInstaller 6.21.0 以降(6.21.0 で Python 3.15 に対応) | 2026-12-12 時点の未リリースの修正に「Windows の Python 3.15 で `python3t.dll` を収集する問題」がある。**フェーズ0で exe 化の動作確認を先に行う** |
 | 静的解析・整形 | `ruff` | 下記の命名規則に合わせて、関数名の規則(N802)を無効にする |
+| 型検査 | `mypy`(`src/` だけ) | 型を書いていない関数を許さない設定にする(2026-12-23、PLAN_REFACTORING.md の R3) |
+| 版の固定 | `packaging/constraints-exe.txt`、`constraints-dev.txt` | exe に入るライブラリと道具の版。`pyproject.toml` には下限だけを書く。`scripts/build_exe.py` は、入っている版が違うとビルドしない |
 
 **命名規則**: ユーザーの共通ルール(`~/.claude/CLAUDE.md`)は、関数名を lowerCamelCase にすると定めています。PEP 8 の snake_case とは異なりますが、共通ルールを優先します。変数は lower_snake_case、定数は UPPER_SNAKE_CASE、クラスは UpperPascalCase、コメントは日本語です。ファイル名(モジュール名)は、import 名の慣習に合わせて snake_case にそろえます。テスト関数は `testXxx` のように `test` で始めます(pytest は既定で `test` で始まる関数を収集する)。
 
@@ -196,39 +198,48 @@
 **レスポンスサイズ**
 - 試合詳細は1件あたり約260KB(24人の場合)。**生のJSONは保存せず**、必要な列だけを保存する。
 
-### 2.2 モジュール構成(Python の例)
+### 2.2 モジュール構成
+
+2026-12-23(PLAN_REFACTORING.md の R3)の時点の構成。方式Bの `search_intersect.py`(5章)は作っていない。
 
 ```
 ER-encounter-search/
-  pyproject.toml
+  pyproject.toml            # 依存ライブラリ、pytest、mypy、ruff の設定
   CLAUDE.md                 # Claude Code 向けのルール(8章)
   README.md                 # 使う人向けの説明(できること、制限、APIキーの置き場所、使い方)
   LICENSE                   # MIT License(tests/fixtures/ のデータは対象外。13章)
   .gitignore                # data/private/, *.db, samples/, .env, .venv/, dist/, build/
   .claude/
     settings.json           # APIキーのファイル(my_x_api_key.txt)を Claude Code が読み書きできないようにする deny 設定
+  .github/workflows/
+    check.yml               # push するたびに、ruff、mypy、pytest を動かす(7章)
   data/
     private/                # このフォルダおよび配下のファイルは公開してはならない。exeに含めることも許されない
        my_x_api_key.txt     # APIキー(ユーザーが手で置く)
-  docs/PLAN.md              # このドキュメント
+  docs/
+    PLAN.md                 # このドキュメント
+    PLAN_STATS.md           # 試合の履歴と成績の機能のプラン
+    PLAN_REFACTORING.md     # リファクタリングの計画
   scripts/
-    spike_api.py            # フェーズ0: API 検証用。生のJSONを samples/ に保存
-    anonymize_fixture.py    # フェーズ0: samples/ の他人のニックネームを仮名にして tests/fixtures/ を作る
-    spike_l10n.py           # A6: キャラクター名の言語データの確認。samples/ に保存
-    exe_smoke_test.py       # フェーズ0: exe 化の確認用の最小の tkinter アプリ
-    build_exe.py            # A5-1: exe のビルドと、含めてはいけないファイルの検査(名前だけを見る)。ライセンス文が入っているかも確かめる
+    build_exe.py            # exe のビルドと、含めてはいけないファイルの検査(名前だけを見る)。ライブラリの版と、ライセンス文が入っているかも確かめる
     collect_licenses.py     # ライセンスの画面に出す文を集め直す(LICENSE、.venv の各パッケージ、Python の LICENSE.txt から)
+    anonymize_fixture.py    # samples/ の他人のニックネームを仮名にして tests/fixtures/ を作る
+    spike_*.py              # 実際の API の確認用(ユーザーが実行する)。生のJSONを samples/ に保存
+    exe_smoke_test.py       # フェーズ0: exe 化の確認用の最小の tkinter アプリ
   packaging/
-    gui_entry.py            # A5-1: exe の入口(画面を開くだけ)
-    er_encounter_search.spec  # A5-1: PyInstaller の設定(onedir、端末なし、datas はライセンス文だけ、UPX なし)。exe は ER-encounter-search.exe
+    gui_entry.py            # exe の入口(画面を開くだけ)
+    er_encounter_search.spec  # PyInstaller の設定(onedir、端末なし、datas はライセンス文だけ、UPX なし)。exe は ER-encounter-search.exe
+    constraints-exe.txt     # exe に入るライブラリと、exe を作る道具の版
+    constraints-dev.txt     # テストと検査の道具の版(constraints-exe.txt も読み込む)
   src/er_encounter_search/
-    __main__.py             # CLI(config / sync-my-games / update / sync / search / delete-data / gui / online-search)
+    __main__.py             # CLI(config / sync-my-games / update / sync / search / delete-data / gui)
+    domain.py               # ゲームと API の決まった値(モード、味方と敵、90日、3位以内)
     config.py               # 保存先(既定は %APPDATA%/er_encounter_search/)、設定の項目の定義(AppConfig)と設定ファイル config.json、APIキーの読み込み
     setting_items.py        # 設定の1項目の定義に使う部品(文字、数、する/しない、いくつか選ぶ)
     app_log.py              # ログ(保存先の er_encounter.log)。書いてよいものの決まりもここ
-    time_util.py            # 現在時刻をオフセット付きの ISO 8601 で返す
+    time_util.py            # 日時の共通処理(オフセット付きの ISO 8601)
     text_table.py           # CLI の表の整形(全角の文字を2文字分の幅として数える)
-    display.py              # 表示用の整形と凡例(CLI と GUI で共通)
+    display.py              # 表示用の整形と文(CLI と GUI で共通)
     licenses.py             # ライセンスの画面の項目と、ライセンス文の読み込み
     license_texts/          # ライセンス文(テキストファイル。scripts/collect_licenses.py で作る。exe にも入れる)
     api/
@@ -236,31 +247,54 @@ ER-encounter-search/
       errors.py             # 例外(ApiError とその派生クラス)。models.py と client.py の循環参照を避けるため分けた
       rate_limiter.py       # トークンバケット。時計を差し替えられるようにする
       models.py             # 使用フィールドだけの dataclass(UserGameRow)と startDtm の正規化
+      own_stats.py          # 保存する自分の成績を取り出す(許可リスト。PLAN_STATS.md 4.2節)
     store/
-      db.py                 # スキーマ作成、マイグレーション(schema_version)
-      repo.py               # 読み書き
-      sync_lock.py          # A5-1: 同期を同時に1つに限るロック(DB の横のファイルを OS でロックする)。データの削除も使う
+      db.py                 # 接続、スキーマ作成、マイグレーション(schema_version)、詰め直し、コピー
+      game_filter.py        # 自分の試合を絞り込む条件(GameFilter)
+      game_repo.py          # 自分の試合(my_games)と、自分の成績(my_game_stats)の読み書き
+      participant_repo.py   # 参加者(encounters)の読み書き。プレイヤー検索のクエリもここ
+      name_repo.py          # 名前の辞書(game_names)の読み書き
+      meta_repo.py          # meta(同期の記録など)の読み書き
+      sync_lock.py          # 同期を同時に1つに限るロック(DB の横のファイルを OS でロックする)。データの削除と保存先の変更も使う
     core/
-      normalize.py          # 検索用の正規化(共通)
-      my_games_sync.py      # 自分の試合一覧の差分同期(共通)
-      encounter_sync.py     # 方式A: 試合詳細の取得と参加者の保存
-      search_local.py       # 方式A: ローカル検索
-      search_intersect.py   # 方式B: 突き合わせ検索
-      character_names.py    # A6: キャラクター名(言語データの取得と保存)
-      sync_all.py           # 方式A: 同期の3つの手順と、エラーの文面(CLI の update・sync と GUI で共通)
-      data_deletion.py      # 方式A: データの削除(N 日より前、またはすべての試合と、その参加者)
+      sync_all.py           # 同期の手順と、エラーの文面(CLI と GUI で共通)
+      my_games_sync.py      # 自分の試合一覧の差分同期
+      encounter_sync.py     # 試合詳細の取得と参加者の保存
+      game_names.py         # 名前の辞書(キャラクター、アイテム、特性、スキルなど)の取得と保存
+      tactical_names.py     # 戦術スキルの名前(PLAN_STATS.md 4.4節)
+      normalize.py          # 検索用の正規化
+      search_local.py       # プレイヤー検索
+      character_match.py    # プレイヤー検索のキャラの欄の候補と、入力との比べ方
+      match_history.py      # 試合の履歴の、参加者の状態と並べ方
+      own_stats_view.py     # 1試合の自分の成績とビルドの表示
+      build_list.py         # 試合の履歴の「ビルド」の表示の一覧
+      stats_local.py        # 成績の集計
+      data_deletion.py      # データの削除(N 日より前、またはすべての試合と、その参加者)
+      data_move.py          # 保存先を変えるときの、設定ファイルと DB の移動
     gui/
-      app.py                # tkinter の画面(A4-1)
+      app.py                # ウィンドウ、同期の進行、タブの切り替え
+      search_tab.py         # 「プレイヤー検索」のタブ
+      history_tab.py        # 「試合の履歴」のタブ
+      build_panel.py        # 試合の履歴の「ビルド」の表示
+      stats_tab.py          # 「成績」のタブ
       sync_worker.py        # 同期のスレッド(Tk に依存しない)
-      settings_dialog.py    # 設定のウィンドウと入力のチェック(A4-2)。データの削除の欄もここ
-      license_dialog.py     # ライセンスのウィンドウ(設定のウィンドウの [ライセンス...] から開く)
+      settings_dialog.py    # 設定のウィンドウ。保存先とデータの削除の欄もここ
+      license_dialog.py     # ライセンスのウィンドウ(設定のウィンドウの「ライセンス...」から開く)
+      widgets.py            # タブで共通に使う部品(絞り込みの選択肢、見出しでの並べ替えなど)
       window_grab.py        # 開いている間は元の画面を操作できないようにする(設定とライセンスのウィンドウで共通)
   tests/
     fixtures/               # 匿名化したJSONだけを置く(scripts/anonymize_fixture.py で作る。内容は fixtures/README.md)
     fakes.py                # 偽の時計、偽の transport、偽の API サーバー
-    test_fixtures.py        # フィクスチャが、フェーズ0で確かめた API の性質を保っているかを調べる
+    game_data.py            # 偽の試合と参加者を DB に足す関数
     test_*.py
 ```
+
+**どこに何を書くか**
+- 使う向きは、`gui/` と `__main__.py` → `display.py` → `core/` → `api/` と `store/`。逆向きには使わない(`core/` は、表示の文を作る `display.py` を使わない)。`domain.py` はどこからでも使ってよく、ほかのどれも使わない。
+- **モードの番号は `domain.py` だけに書く。** 新しいモードは `GAME_MODES` に1行足す。順位を集計に入れるか、同期の対象に選べるかも、そこで決める。画面の選択肢は、この表から作る。
+- **SQL は `store/` だけに書く。** 表の形を変えるときに直す場所を、1つのフォルダに収めるため。
+- 自分の試合を絞り込む条件は `GameFilter` だけで作る(2.3節)。
+- `db.py` の移行(`_MIGRATIONS`)は、配った版の DB を順に直すための記録なので、後から変えない。中のモードの番号なども、そのまま残す。
 
 ### 2.3 共通モジュールの設計
 
@@ -298,6 +332,12 @@ ER-encounter-search/
 7. **読み方は2つある**(データ削除機能で追加。13章「データ削除機能で決めたこと」)。上の1〜6は差分のとき。
    - 差分(`full=False`。画面の「最新の情報を取得」、CLI の `update` と `sync-my-games`): データを削除した範囲(`meta` の `deleted_before` より前に始まった試合)は、保存していなくても保存しない。手順4の「すでに `my_games` にある」は、「すでにあるか、削除した範囲にある」と読み替える。
    - 全体(`full=True`。画面の「同期」、CLI の `sync`): `list_read_version` に関係なく、最後のページまで読む。削除した範囲の試合も保存し直す。最後まで読めたら `deleted_before` を消す(途中で止まったら残す)。
+
+**`store/game_filter.py`**(自分の試合の絞り込み)
+- `GameFilter` は、モード、始まり、終わり、自分のキャラ、順位(○位以内)、除くモードを持つ。試合の履歴、ビルド、成績、データの削除が、同じ型を使う。
+- 指定しない条件(`None`)では絞り込まない。始まりは含み、終わりは含まない。前のシーズンの終わりと次のシーズンの始まりに同じ日時を渡しても、1つの試合が両方に入らない。
+- SQL の条件は `toSql()` だけで作る。
+- 参加者と合わせて集計するときは `CROSS JOIN` で書く。SQLite に、先に試合を絞り込ませるため(ふつうの `JOIN` では、直近90日だけの集計でも、参加者の表を全部読んでいた)。
 
 **設定**(`config.json`)
 - `my_nickname`、`rate_per_sec`(既定 1.0)、`target_modes`(既定 [2, 3])、`api_key_file`(任意)、`exclude_bots`(既定 `true`。方式Aで使う。2.1節)、`write_log`(既定 `true`。下の「ログ」)
@@ -456,7 +496,7 @@ CREATE TABLE character_names (
 
 **所要時間の目安**: 初回は、試合数 ÷ 10 + 試合数 + 1 回の呼び出し。450試合なら約500回、約9分。2回目以降の差分は数回。実測(A2-2): 試合詳細420件を約7分で取得し、失敗と 429 は0件だった。
 
-**キャラクター名(A6。`core/character_names.py`)**: 呼び出し側(CLI の `sync`、GUI)は、手順1の前にキャラクター名を確認する。
+**キャラクター名(A6。`core/game_names.py`)**: 呼び出し側(CLI の `sync`、GUI)は、手順1の前にキャラクター名を確認する。
 
 - `/v1/l10n/Japanese` を1回呼んで言語データの URL を受け取り、`meta.l10n_path` と違うとき(または名前が未保存のとき)だけダウンロードする。ふだんの同期で増える通信は API の1回だけ。
 - ダウンロードには APIキーを付けない(別のホストのため)。https 以外の URL は取得しない。64MB を超えたら中止する。
@@ -464,7 +504,7 @@ CREATE TABLE character_names (
 - 名前は表示のためだけに使うので、取得に失敗しても同期は止めずに警告を出す(保存済みの名前があれば、それを使う)。ただし、認証エラーとレート制限は、そのあとの同期も失敗するので止める。
 - キャラクター名が1件も取れなかったときは、保存済みの名前と URL を変えない。
 
-### 4.3 検索処理(`core/search_local.py`)
+### 4.3 検索処理(`core/search_local.py`、クエリは `store/participant_repo.py`)
 
 - 入力を `normalizeNickname` で正規化し、`%`、`_`、`\` をエスケープする。正規化した結果が空なら、検索せずに空の結果を返す。
 - 次のクエリで、ニックネーム単位の要約を作る(`:q` は正規化した入力、`:pattern` はそれをエスケープしたもの)。
@@ -493,7 +533,7 @@ LIMIT 200;
 
 - 要約の行を選ぶと、その人と一緒だった試合の一覧を表示する。項目は、日時、モード、関係(味方か敵か)、キャラ、順位、自分の順位、参加形態(`preMade`。1 は「ソロ」、2 と 3 は「2人組」「3人組」、0 や値なしは「-」)。
   - キャラ、順位、参加形態は、その人のもの。見出しに「相手の」は付けない。関係が味方の行で、対戦相手のことと読めてしまうため。
-  - キャラは、`character_names` を `LEFT JOIN` して名前で表示する。名前がない番号(名前を未取得、または新しいキャラクター)は番号のまま表示する。名前を1件も取得していなければ、`sync` で取得できることを案内する。
+  - キャラは、`game_names` を `LEFT JOIN` して名前で表示する。名前がない番号(名前を未取得、または新しいキャラクター)は番号のまま表示する。名前を1件も取得していなければ、`sync` で取得できることを案内する。
   - 各列の説明(凡例)を、一覧と一緒に表示する。文面は CLI と同じ(`__main__.py` の `ENCOUNTER_LEGEND_LINES`)。
 - 入力欄に文字を打つたびに検索する(200ms のデバウンス)。
 
@@ -501,7 +541,7 @@ LIMIT 200;
 - 相手が使っていたキャラ(`encounters.character_num`。同期で保存済み)で絞り込む。API の呼び出しも、DB の作りの変更もない。
 - `searchPlayers` に `character_nums` を渡すと、上のクエリの `WHERE` に `e.character_num IN (...)` を足す。味方と敵の回数、最後に会った日時も、そのキャラを使っていた試合だけで数える。ニックネームの入力が空でも、キャラだけで探せる(このときの並びは、最後に会った日時の新しい順)。空のタプルを渡したら、何も返さない。
 - 選んだ人と同じだった試合の一覧(`listEncounters`)には、キャラの絞り込みを付けない。見つけた後は、その人とのほかの試合も見たいことが多いため(ユーザーと決めた)。
-- キャラの欄の候補(`listEncounterCharacters`)は、参加者が使っていたキャラだけ。bot の設定に従い、名前の順(おおむね五十音順)に並べる。名前を取得していないキャラは、番号を名前の代わりにして最後に並べる。
+- キャラの欄の候補(`listEncounterCharacters`)は、参加者が使っていたキャラだけ。bot の設定に従い、名前の順(おおむね五十音順)に並べる。名前を取得していないキャラは、番号を名前の代わりにして最後に並べる。作り直すのは、DB の中身か bot の設定が変わったときだけ(1文字打つたびに参加者を全部読まないため)。
 - 入力とキャラの名前の比べ方(`core/character_match.py`): 全角と半角、大文字と小文字、ひらがなとカタカナを区別しない。空白と「・」は無視する。
   - 候補: 名前の先頭が合うキャラを先に、途中に含むキャラを後に出す。
   - 絞り込み: 入力が名前と完全に合えば、そのキャラだけ。そうでなければ、名前の一部に合うキャラ全部(ニックネームの欄と同じ部分一致)。完全に合う名前を優先するのは、ある名前が別のキャラの名前に含まれるときに、候補で選んだキャラ以外が混ざらないようにするため。
@@ -671,7 +711,9 @@ LIMIT 200;
   - エラーの種類ごとの扱い
   - オフセット付きの日時の正規化と、オフセットの違う値の並べ替え
   - 正規化と LIKE のエスケープ
-- ユーザーの共通ルール「変更後はテスト・ビルドを実行して確認する」に従い、各作業の最後に `pytest` と `ruff` を通す。
+- ユーザーの共通ルール「変更後はテスト・ビルドを実行して確認する」に従い、各作業の最後に `pytest`、`ruff`、`mypy` を通す。
+- 同じ検査を、GitHub Actions でも動かす(`.github/workflows/check.yml`。main への push とプルリクエスト)。画面のテストも動かすので、Windows で動かす。実際の API は呼ばないので、APIキーは登録しない。
+- Actions の Python とライブラリの版は、exe を作る PC と揃える。ライセンス文が元と同じかを調べるテストがあり、版が違うと失敗しうるため。
 
 ---
 
@@ -718,7 +760,7 @@ LIMIT 200;
 | ~~ニックネーム検索が完全一致を必須とするか~~ | 方式Bの入力仕様 | **確認済み(2026-12-13、0-3)**: 完全一致で、大文字と小文字を区別し、前後の空白も取り除かない |
 | bot のフィールド(`mlbot`、`isMLBot`、`botLevel`)で bot を判定できるか | 設定 `exclude_bots` を ON にして使えるか | **ほぼ確認(2026-12-13、A2-2)**: 102行で4つの値(`preMade = 0` を含む)が完全に一致した。ゲーム内での確認はしていない(2.1節) |
 | ~~Python 3.15 での PyInstaller の exe 化~~ | 配布方法 | **確認済み(2026-12-13、0-5)**: Python 3.15.2 + PyInstaller 6.22.3 + Tk 9.0 で、onedir 形式の windowed exe が起動した(約31MB)。別のフォルダにコピーしても起動した。tkinter、sqlite3(`unixepoch()` を含む)、ssl、requests を exe の中で読み込めた |
-| 運営が他プレイヤーのニックネームの保存を認めるか | 方式Aを採用できるか | 申請時の用途記載と、Developer Discord での確認。聞くときは、下の3つの形を並べて聞く |
+| 運営が他プレイヤーのニックネームの保存を認めるか | 自分以外の人に使ってもらえるか。返事が「不可」なら、名前の持ち方を変える(下の②か③) | Developer Discord で聞く。時期と、あわせて聞くことは PLAN_REFACTORING.md 1章。聞くときは、下の3つの形を並べて聞く |
 
 **運営に保存について聞くときの選択肢(2026-12-17)**
 
@@ -743,7 +785,12 @@ LIMIT 200;
 
 ## 11. 知人に配布する場合
 
-> **2026-12-13 時点の判断: 自分専用のツールとして進める。** 配布する場合の検討結果は、将来のために残しておく。
+> **判断(2026-12-23。PLAN_REFACTORING.md 1章): 利用規約と API の利用方法の範囲内で、ほかの人にも使ってもらえる形を目指す。ただし、運営に聞いて返事が来るまで、exe は渡さない。**
+> - 渡す形は exe(11.5節の2つ目)。単体で動くアプリにすることが要件のため。使う人が、それぞれ自分のキーを用意する。
+> - 画面で扱うのは、使う人自身のアカウント(複数)だけ。
+> - ソースは GitHub で公開している(MIT License)。exe のリリースはしていない。
+>
+> 2026-12-13 の時点では「自分専用のツールとして進める」と決めていた。この章の残りは、そのときの検討の結果。
 
 ### 11.0 誤解しやすい点: 「Production キーがあれば配布できる」わけではない
 
@@ -1167,6 +1214,24 @@ LIMIT 200;
 - 画面の文の書き方: 画面の項目を指すときの「」を、全部の画面で揃えた(3章。ユーザーの指摘)。前は、付いていない文と、`[同期]` と「同期」の混在があった。凡例の「bot を除く」は、画面に出ている名前(「検索結果から bot を除く」)に直した。検索の入力が空のときの案内は、「」の分だけ長くなって右端で切れたので、言い方を縮めた(欄に入る幅は、いちばん狭いとき385ピクセル)。
 - 確認(Claude Code): テスト 880 件。ログに、偽のサーバーにいる全員の名前、userId、キー、フォルダのパスが出ないことを、同期の成功と失敗(想定外の例外の文に名前とキーを入れたもの)で確かめた。設定ファイルを変更前の版と行き来しても壊れないこと、画面を作る時間が変わらないことも確かめた。
 - 確認(ユーザー、2026-12-23): exe で、実データを使って確かめた。問題なかった。
+
+**問い合わせの整理と自動の検査(2026-12-23。PLAN_REFACTORING.md の R3)**
+- 目的: シーズンやランクの機能を足す前に、同じ条件や番号を何か所にも書いている状態をなくす。見た目と動きは変えない。
+- 決まった値を `domain.py`、絞り込みを `GameFilter`、SQL を `store/` に集めた(2.2節、2.3節)。`repo.py` は4つに分けてなくした。データの削除と試合の履歴の文は `core/` から `display.py` に移した。DB の形は変えていない(版5のまま)。
+- 遅かった3つを直した。5年分(1万試合、参加者23万行)の偽のデータで、変更前と交互に測った値:
+
+  | 操作 | 前 | 後 |
+  | --- | --- | --- |
+  | プレイヤー検索で1文字打つ | 300 ms | 215 ms |
+  | 成績「敵のキャラ」(直近90日) | 290 ms | 28 ms |
+  | 成績「自分が倒したキャラ」(全期間) | 815 ms | 305 ms |
+  | 成績「自分が倒したキャラ」(直近90日) | 270 ms | 14 ms |
+
+  ほかの集計は、前と同じくらいか、少し速い。検索が大きくは縮まないのは、残りの時間のほとんどが、名前の一部で探す処理そのもののため。
+- 途中で、ビルドの一覧(全期間)が2割遅くなった。全部の試合の成績を先に展開して持つ形にしたのが原因で、1試合ずつ展開する形に戻して直した。
+- 型検査(mypy)、GitHub Actions、版の固定を入れた(1.2節、7章)。
+- 確認(Claude Code): テスト 893 件。偽のデータ(700試合)への4,337通りの問い合わせの結果が、変更前とすべて同じだった。新しい仮想環境に固定した版を入れ、日本時間以外(UTC)でもテストが通ることを確かめた。GitHub Actions の結果は、リポジトリの Actions のページで見られる。
+- 確認(ユーザー、2026-12-23): 実データを使って確かめた。問題なかった。
 
 **Claude Code のアクセス範囲の変更(2026-12-13)**
 - Claude Code が読み書きできない範囲を、`data/private/` 全体から、APIキーのファイル `data/private/my_x_api_key.txt` だけに狭めた。`data/` 配下のそれ以外は読み書きしてよい(外部には出さない)。

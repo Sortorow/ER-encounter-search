@@ -18,6 +18,7 @@ dependencies = [
 dev = [
     "pytest>=8",
     "ruff>=0.8",
+    "mypy>=2.5",
     "pyinstaller>=6.21",
 ]
 
@@ -30,6 +31,14 @@ er_encounter_search = ["license_texts/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.mypy]
+files = ["src"]
+# 型を書いていない関数を許さない(書き忘れると、その中が検査されないため)
+disallow_untyped_defs = true
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
 
 [tool.ruff]
 line-length = 100

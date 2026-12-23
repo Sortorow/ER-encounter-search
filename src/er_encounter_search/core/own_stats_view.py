@@ -25,7 +25,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from er_encounter_search.store import repo
+from er_encounter_search.domain import API_HISTORY_DAYS, MODE_RANK
+from er_encounter_search.store import name_repo
 
 MISSING = "—"
 # 装備の位置と、その呼び名(モジュールの説明を参照)
@@ -34,8 +35,9 @@ EQUIPMENT_SLOTS = ((0, "武器"), (1, "胴"), (2, "頭"), (3, "腕"), (4, "脚")
 CHARACTER_SKILL_LETTERS = "TQWER"
 WEAPON_SKILL_LETTER = "D"
 UNKNOWN_SKILL_LETTER = "?"
-NO_STATS_MESSAGE = "この試合の自分の成績はありません(API が返す直近90日より前の試合など)"
-MODE_RANK = 3
+NO_STATS_MESSAGE = (
+    f"この試合の自分の成績はありません(API が返す直近{API_HISTORY_DAYS}日より前の試合など)"
+)
 
 
 @dataclass(frozen=True)
@@ -50,10 +52,10 @@ class NameBook:
 
 def loadNameBook(conn: sqlite3.Connection) -> NameBook:
     return NameBook(
-        items=repo.loadGameNames(conn, repo.KIND_ITEM),
-        traits=repo.loadGameNames(conn, repo.KIND_TRAIT),
-        masteries=repo.loadGameNames(conn, repo.KIND_MASTERY),
-        tacticals=repo.loadGameNames(conn, repo.KIND_TACTICAL),
+        items=name_repo.loadGameNames(conn, name_repo.KIND_ITEM),
+        traits=name_repo.loadGameNames(conn, name_repo.KIND_TRAIT),
+        masteries=name_repo.loadGameNames(conn, name_repo.KIND_MASTERY),
+        tacticals=name_repo.loadGameNames(conn, name_repo.KIND_TACTICAL),
     )
 
 

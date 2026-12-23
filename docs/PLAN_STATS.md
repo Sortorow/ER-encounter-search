@@ -79,7 +79,7 @@ PLAN.md と CLAUDE.md のルールに加えて、次を守ります。
 
 ## 3. S1: 今のデータだけで作る機能
 
-### 3.1 試合の履歴(`core/match_history.py`、`gui/history_tab.py`)
+### 3.1 試合の履歴(`store/game_repo.py`、`core/match_history.py`、`gui/history_tab.py`)
 
 ```text
 │ モード: [Normal と Rank ▼]  期間: [直近90日 ▼]         326 試合             │

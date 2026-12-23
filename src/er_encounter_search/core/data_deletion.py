@@ -17,9 +17,10 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from er_encounter_search.display import API_HISTORY_DAYS, formatDtm
-from er_encounter_search.store import repo
-from er_encounter_search.store.db import transaction
+from er_encounter_search.domain import API_HISTORY_DAYS
+from er_encounter_search.store import game_repo, meta_repo
+from er_encounter_search.store.db import compactDb, transaction
+from er_encounter_search.store.game_filter import GameFilter
 
 # 画面の「N 日より前」の初期値
 DEFAULT_OLDER_THAN_DAYS = 365
@@ -44,6 +45,9 @@ class DeletionRange:
         if self.older_than_days is None:
             return now
         return now - timedelta(days=self.older_than_days)
+
+    def toFilter(self, now: datetime) -> GameFilter:
+        return GameFilter(until=None if self.older_than_days is None else _toIso(self.cutoff(now)))
 
 
 @dataclass(frozen=True)
@@ -77,10 +81,8 @@ def previewDeletion(
     """削除の対象を数える(何も消さない)。"""
     cutoff = deletion_range.cutoff(now)
     history_start = now - timedelta(days=API_HISTORY_DAYS)
-    summary = repo.summarizeGamesBefore(
-        conn,
-        None if deletion_range.older_than_days is None else _toIso(cutoff),
-        _toIso(history_start),
+    summary = game_repo.summarizeGames(
+        conn, deletion_range.toFilter(now), older_than=_toIso(history_start)
     )
     return DeletionSummary(
         deletion_range=deletion_range,
@@ -106,60 +108,11 @@ def deleteData(
     with transaction(conn):
         # 数えてから消すまでの間に、ほかの接続が書き込まないように、同じトランザクションで数え直す
         summary = previewDeletion(conn, deletion_range, now)
-        before = None if deletion_range.older_than_days is None else summary.cutoff
-        repo.deleteMyGamesBefore(conn, before)
-        current = repo.getMeta(conn, repo.META_DELETED_BEFORE)
+        game_repo.deleteMyGames(conn, deletion_range.toFilter(now))
+        current = meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE)
         cutoff = datetime.fromisoformat(summary.cutoff)
         # 何度消しても、記録するのはいちばん新しい日時(範囲はいつも「ある日時より前」なので)
         if current is None or datetime.fromisoformat(current) < cutoff:
-            repo.setMeta(conn, repo.META_DELETED_BEFORE, summary.cutoff)
+            meta_repo.setMeta(conn, meta_repo.META_DELETED_BEFORE, summary.cutoff)
     compactDb(conn)
     return summary
-
-
-def compactDb(conn: sqlite3.Connection) -> None:
-    """DB を詰め直し、WAL を空にする。消した行の中身を、ファイルから取り除くため。
-
-    ほかの接続が読み取りの途中だと WAL を空にしきれないことがあるが、その分も、
-    次に書き込んだときに上書きされる。
-    """
-    conn.execute("VACUUM")
-    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
-
-
-def describeTarget(summary: DeletionSummary) -> str:
-    """対象の説明(「2025-12-15 21:03 より前の試合 3 件(参加者 延べ 60 人)」など)。"""
-    if summary.deletion_range.older_than_days is None:
-        games = f"すべての試合 {summary.game_count} 件"
-    else:
-        games = f"{formatDtm(summary.cutoff)} より前の試合 {summary.game_count} 件"
-    return f"{games}(参加者 延べ {summary.encounter_count} 人)"
-
-
-def describeConfirmation(summary: DeletionSummary) -> str:
-    """削除する前の確認の文。"""
-    lines = [
-        f"{describeTarget(summary)}を削除します。試合ごとの自分の成績も消えます。元に戻せません。"
-    ]
-    recoverable = summary.game_count - summary.unrecoverable_count
-    if summary.unrecoverable_count == 0:
-        lines.append("直近90日の試合なので、「同期」を押すと取り直せます。")
-    elif recoverable == 0:
-        lines.append(f"どれも{API_HISTORY_DAYS}日より前の試合なので、同期しても戻りません。")
-    else:
-        lines.append(
-            f"このうち {summary.unrecoverable_count} 件は{API_HISTORY_DAYS}日より前の試合なので、"
-            f"同期しても戻りません(残りの {recoverable} 件は「同期」で取り直せます)。"
-        )
-    lines.append("「最新の情報を取得」では、削除した試合は取り直しません。")
-    return "\n".join(lines)
-
-
-def describeResult(summary: DeletionSummary) -> str:
-    """削除した後の文。"""
-    if summary.game_count == 0:
-        return "削除する試合はありませんでした"
-    return (
-        f"試合 {summary.game_count} 件と、その参加者 延べ {summary.encounter_count} 人を"
-        "削除しました"
-    )

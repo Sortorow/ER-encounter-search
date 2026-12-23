@@ -206,3 +206,16 @@ def testCopiedConfigKeepsUnknownKeys(tmp_path):
     )
     copyData(old_dir, new_dir)
     assert json.loads((new_dir / "config.json").read_text(encoding="utf-8"))["future_option"] == 1
+
+
+def testCopyDataRejectsBrokenCopy(tmp_path, monkeypatch):
+    """写した DB が壊れていたら、使わずに消して、元のまま続ける。"""
+    old_dir, new_dir = tmp_path / "old", tmp_path / "new"
+    old_dir.mkdir()
+    makeOldData(old_dir).close()
+
+    monkeypatch.setattr(data_move, "quickCheck", lambda path: "偽の壊れ方")
+    with pytest.raises(DataMoveError, match="壊れていました: 偽の壊れ方"):
+        copyData(old_dir, new_dir)
+    assert list(new_dir.iterdir()) == []
+    assert countGames(old_dir / "encounters.db") == 3

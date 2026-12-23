@@ -43,9 +43,6 @@ from er_encounter_search.core.data_deletion import (
     DeletionRange,
     DeletionRangeError,
     DeletionSummary,
-    describeConfirmation,
-    describeResult,
-    describeTarget,
     parseOlderThanDays,
 )
 from er_encounter_search.core.data_move import (
@@ -57,7 +54,12 @@ from er_encounter_search.core.data_move import (
     describeUseExistingConfirmation,
     hasData,
 )
-from er_encounter_search.display import API_HISTORY_DAYS
+from er_encounter_search.display import (
+    describeDeletionConfirmation,
+    describeDeletionResult,
+    describeDeletionTarget,
+)
+from er_encounter_search.domain import API_HISTORY_DAYS
 from er_encounter_search.gui.license_dialog import LicenseDialog
 from er_encounter_search.gui.window_grab import GrabWhenVisible
 from er_encounter_search.setting_items import (
@@ -247,7 +249,7 @@ class SettingsDialog:
 
     def __init__(
         self,
-        parent: tk.Misc,
+        parent: tk.Tk | tk.Toplevel,
         *,
         config: AppConfig,
         data_dir: Path | None,
@@ -265,6 +267,7 @@ class SettingsDialog:
         choose_dir: ChooseDir | None = None,
         open_folder: OpenFolder | None = None,
     ):
+        self.window = window = tk.Toplevel(parent)
         self._config = config
         self._data_dir = data_dir
         self._data_dir_error = data_dir_error
@@ -286,8 +289,6 @@ class SettingsDialog:
         self.unknown_fields_label: ttk.Label | None = None
         self.license_dialog: LicenseDialog | None = None
 
-        window = tk.Toplevel(parent)
-        self.window = window
         window.title("設定")
         window.transient(parent)
         window.resizable(False, False)
@@ -559,7 +560,7 @@ class SettingsDialog:
             )
             return
         self._setDeletionTarget(
-            f"対象: {describeTarget(summary)}", can_delete=summary.game_count > 0
+            f"対象: {describeDeletionTarget(summary)}", can_delete=summary.game_count > 0
         )
 
     def deleteSelected(self) -> None:
@@ -579,7 +580,7 @@ class SettingsDialog:
             self._showDeletionMessage("削除する試合はありません")
             self.refreshDeletionPreview()
             return
-        if not self._confirm(DELETION_CONFIRM_TITLE, describeConfirmation(summary)):
+        if not self._confirm(DELETION_CONFIRM_TITLE, describeDeletionConfirmation(summary)):
             return
 
         self._showDeletionMessage("削除しています…")
@@ -595,7 +596,7 @@ class SettingsDialog:
             return
         finally:
             self.refreshDeletionPreview()
-        self._showDeletionMessage(describeResult(result))
+        self._showDeletionMessage(describeDeletionResult(result))
 
     def _askYesNo(self, title: str, message: str) -> bool:
         # 取り消せない操作なので、既定のボタンは [いいえ] にする

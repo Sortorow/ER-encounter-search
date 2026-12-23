@@ -10,15 +10,17 @@ from er_encounter_search.core.data_deletion import (
     DeletionRange,
     DeletionRangeError,
     deleteData,
-    describeConfirmation,
-    describeResult,
-    describeTarget,
     parseOlderThanDays,
     previewDeletion,
 )
 from er_encounter_search.core.normalize import normalizeNickname
 from er_encounter_search.core.search_local import searchPlayers
-from er_encounter_search.store import db, repo
+from er_encounter_search.display import (
+    describeDeletionConfirmation,
+    describeDeletionResult,
+    describeDeletionTarget,
+)
+from er_encounter_search.store import db, game_repo, meta_repo, name_repo, participant_repo
 
 NOW = datetime.fromisoformat("2026-12-15T12:00:00+09:00")
 # 試合: (game_id, 開始日時, 参加者)。NOW から見て、5日前、40日前、100日前、200日前
@@ -57,7 +59,7 @@ def addGame(conn, game_id: int, start_dtm: str, nicknames: list[str]) -> None:
         give_up=0,
     )
     rows = [
-        repo.EncounterRow(
+        participant_repo.EncounterRow(
             game_id=game_id,
             nickname=nickname,
             nickname_norm=normalizeNickname(nickname),
@@ -74,8 +76,8 @@ def addGame(conn, game_id: int, start_dtm: str, nicknames: list[str]) -> None:
         for nickname in nicknames
     ]
     with db.transaction(conn):
-        repo.insertMyGames(conn, [my_row], "T")
-        repo.replaceEncounters(conn, game_id, rows)
+        game_repo.insertMyGames(conn, [my_row], "T")
+        participant_repo.replaceEncounters(conn, game_id, rows)
 
 
 def storedGameIds(conn) -> set[int]:
@@ -132,7 +134,7 @@ def testDeleteOlderThanDaysRemovesGamesAndTheirEncounters(conn):
     assert storedGameIds(conn) == {1}
     # 参加者は外部キーで一緒に消える。残った試合の参加者は残る
     assert storedNicknames(conn) == {"Recent01", "Shared"}
-    assert repo.getMeta(conn, repo.META_DELETED_BEFORE) == "2026-11-15T12:00:00+09:00"
+    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == "2026-11-15T12:00:00+09:00"
     # 検索にも出なくなる
     assert searchPlayers(conn, "OldSecret", exclude_bots=True) == []
     shared = searchPlayers(conn, "Shared", exclude_bots=True)
@@ -141,36 +143,38 @@ def testDeleteOlderThanDaysRemovesGamesAndTheirEncounters(conn):
 
 def testDeleteAllKeepsCharacterNamesAndLastSync(conn):
     with db.transaction(conn):
-        repo.replaceGameNames(
-            conn, {repo.KIND_CHARACTER: {1: "ジャッキー"}}, "https://cdn.example.invalid/v1.txt"
+        name_repo.replaceGameNames(
+            conn,
+            {name_repo.KIND_CHARACTER: {1: "ジャッキー"}},
+            "https://cdn.example.invalid/v1.txt",
         )
-        repo.setMeta(conn, repo.META_LAST_SYNC_AT, "2026-12-15T11:00:00+09:00")
-        repo.setMeta(conn, repo.META_LIST_READ_VERSION, "1.1")
+        meta_repo.setMeta(conn, meta_repo.META_LAST_SYNC_AT, "2026-12-15T11:00:00+09:00")
+        meta_repo.setMeta(conn, meta_repo.META_LIST_READ_VERSION, "1.1")
 
     summary = deleteData(conn, DeletionRange(None), NOW)
 
     assert (summary.game_count, summary.encounter_count) == (4, 7)
-    assert repo.countMyGames(conn) == 0
-    assert repo.countEncounters(conn) == 0
+    assert game_repo.countMyGames(conn) == 0
+    assert participant_repo.countEncounters(conn) == 0
     # すべてのときは、今より前を削除した範囲として記録する
-    assert repo.getMeta(conn, repo.META_DELETED_BEFORE) == "2026-12-15T12:00:00+09:00"
-    assert repo.countCharacterNames(conn) == 1
-    assert repo.getMeta(conn, repo.META_LAST_SYNC_AT) == "2026-12-15T11:00:00+09:00"
-    assert repo.getMeta(conn, repo.META_LIST_READ_VERSION) == "1.1"
+    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == "2026-12-15T12:00:00+09:00"
+    assert name_repo.countCharacterNames(conn) == 1
+    assert meta_repo.getMeta(conn, meta_repo.META_LAST_SYNC_AT) == "2026-12-15T11:00:00+09:00"
+    assert meta_repo.getMeta(conn, meta_repo.META_LIST_READ_VERSION) == "1.1"
 
 
 def testDeletedRangeRecordKeepsTheNewestCutoff(conn):
     deleteData(conn, DeletionRange(10), NOW)
-    assert repo.getMeta(conn, repo.META_DELETED_BEFORE) == "2026-12-05T12:00:00+09:00"
+    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == "2026-12-05T12:00:00+09:00"
     # 削除した範囲の試合が戻っていた(途中で止めた同期など)ところで、より古い範囲を消しても、
     # 記録は新しいほうのまま(範囲はいつも「ある日時より前」なので、広いほうを残す)
     addGame(conn, 5, "2026-11-01T12:00:00+09:00", ["Restored"])
     summary = deleteData(conn, DeletionRange(30), NOW)
     assert summary.game_count == 1
-    assert repo.getMeta(conn, repo.META_DELETED_BEFORE) == "2026-12-05T12:00:00+09:00"
+    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == "2026-12-05T12:00:00+09:00"
     # より新しい範囲を消せば、記録も新しくなる
     deleteData(conn, DeletionRange(1), NOW)
-    assert repo.getMeta(conn, repo.META_DELETED_BEFORE) == "2026-12-14T12:00:00+09:00"
+    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == "2026-12-14T12:00:00+09:00"
 
 
 def testNothingToDeleteChangesNothing(conn):
@@ -178,8 +182,8 @@ def testNothingToDeleteChangesNothing(conn):
     assert summary.game_count == 0
     assert storedGameIds(conn) == {1, 2, 3, 4}
     # 何も消していないので、削除した範囲も記録しない(差分の取得に影響させない)
-    assert repo.getMeta(conn, repo.META_DELETED_BEFORE) is None
-    assert describeResult(summary) == "削除する試合はありませんでした"
+    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) is None
+    assert describeDeletionResult(summary) == "削除する試合はありませんでした"
 
 
 def testDeletedNicknamesAreGoneFromTheDbFiles(conn, tmp_path):
@@ -195,10 +199,10 @@ def testDeletedNicknamesAreGoneFromTheDbFiles(conn, tmp_path):
 
 def testDescribeTargetAndResult(conn):
     summary = previewDeletion(conn, DeletionRange(30), NOW)
-    assert describeTarget(summary) == "2026-11-15 12:00 より前の試合 3 件(参加者 延べ 5 人)"
+    assert describeDeletionTarget(summary) == "2026-11-15 12:00 より前の試合 3 件(参加者 延べ 5 人)"
     everything = previewDeletion(conn, DeletionRange(None), NOW)
-    assert describeTarget(everything) == "すべての試合 4 件(参加者 延べ 7 人)"
-    assert describeResult(summary) == "試合 3 件と、その参加者 延べ 5 人を削除しました"
+    assert describeDeletionTarget(everything) == "すべての試合 4 件(参加者 延べ 7 人)"
+    assert describeDeletionResult(summary) == "試合 3 件と、その参加者 延べ 5 人を削除しました"
 
 
 @pytest.mark.parametrize(
@@ -219,7 +223,7 @@ def testDescribeTargetAndResult(conn):
 def testConfirmationTellsWhatSyncCanRestore(conn, deleted_first, days, expected):
     if deleted_first:
         deleteData(conn, DeletionRange(90), NOW)
-    text = describeConfirmation(previewDeletion(conn, DeletionRange(days), NOW))
+    text = describeDeletionConfirmation(previewDeletion(conn, DeletionRange(days), NOW))
     lines = text.splitlines()
     assert lines[0].endswith("を削除します。試合ごとの自分の成績も消えます。元に戻せません。")
     assert lines[1] == expected

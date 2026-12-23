@@ -13,7 +13,7 @@ from er_encounter_search.gui.sync_worker import (
     SyncWorker,
     makeSyncJob,
 )
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, participant_repo
 from er_encounter_search.store.sync_lock import (
     SYNC_LOCKED_MESSAGE,
     SyncLockedError,
@@ -86,7 +86,7 @@ def testRunsSyncInAnotherThreadAndEndsWithFinished(db_path):
     # スレッドの中で開いた接続に書いた内容が、別の接続から読める
     conn = db.openDb(db_path)
     try:
-        assert repo.countEncounters(conn) == 43
+        assert participant_repo.countEncounters(conn) == 43
     finally:
         conn.close()
 

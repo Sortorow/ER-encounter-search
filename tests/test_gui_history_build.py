@@ -21,7 +21,7 @@ from er_encounter_search.gui.history_tab import (
     NO_STATS_GAMES_MESSAGE,
     HistoryTab,
 )
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, name_repo
 from game_data import addGame
 
 JST = timezone(timedelta(hours=9))
@@ -62,8 +62,8 @@ def shownDtm(days: int) -> str:
 
 # 偽の名前。長い名前は、表で切れても下の欄で全部出ることを確かめるため
 NAMES = {
-    repo.KIND_CHARACTER: {10: "キャラA", 11: "キャラB"},
-    repo.KIND_ITEM: {
+    name_repo.KIND_CHARACTER: {10: "キャラA", 11: "キャラB"},
+    name_repo.KIND_ITEM: {
         101: "道具A",
         102: "とても長い名前の道具アアアアアアアアアア",
         201: "胴A",
@@ -71,9 +71,9 @@ NAMES = {
         401: "腕A",
         501: "脚A",
     },
-    repo.KIND_TRAIT: {7000: "特性A", 7001: "特性B", 7101: "サブA", 7201: "サブB"},
-    repo.KIND_MASTERY: {6: "武器種A"},
-    repo.KIND_TACTICAL: {30: "戦術A"},
+    name_repo.KIND_TRAIT: {7000: "特性A", 7001: "特性B", 7101: "サブA", 7201: "サブB"},
+    name_repo.KIND_MASTERY: {6: "武器種A"},
+    name_repo.KIND_TACTICAL: {30: "戦術A"},
 }
 
 
@@ -106,7 +106,7 @@ def addSampleGames(conn: sqlite3.Connection) -> None:
     ほかに、キャラ11の成績がある Cobalt の試合(既定の「Normal と Rank」では隠れる)。
     """
     with db.transaction(conn):
-        repo.replaceGameNames(conn, NAMES, "/l10n/x.txt")
+        name_repo.replaceGameNames(conn, NAMES, "/l10n/x.txt")
     addGame(conn, 1, daysAgo(1), mode=2, my_character=10, my_rank=2, own_stats=build(101))
     addGame(
         conn,
@@ -212,7 +212,7 @@ def testDefaultShowsAllCharactersNewestFirst(isolated, tk_root):
         "キャラA(3試合)",
         "キャラB(1試合)",
     ]
-    long_name = NAMES[repo.KIND_ITEM][102]
+    long_name = NAMES[name_repo.KIND_ITEM][102]
     # すべてのキャラなので、キャラの列も出す
     assert tableRows(tab) == [
         (shownDtm(1), "#2", "キャラA", "道具A", "胴A", "頭A", "腕A", "脚A", "特性A"),
@@ -252,7 +252,7 @@ def testCharacterColumnIsShownOnlyForAllCharacters(isolated, tk_root):
     tab.selectCharacter(10)
     assert tab.character_var.get() == "キャラA(3試合)"
     assert "character" not in shownColumns(tab)
-    assert [row[2] for row in tableRows(tab)] == ["道具A", NAMES[repo.KIND_ITEM][102], "道具A"]
+    assert [row[2] for row in tableRows(tab)] == ["道具A", NAMES[name_repo.KIND_ITEM][102], "道具A"]
     # 外したキャラの列の幅は、装備と特性の列に配る(表の幅は変えない)
     assert tableWidth(tab) == width
 
@@ -272,7 +272,7 @@ def testSelectingRowShowsWholeBuild(isolated, tk_root):
     panel.tree.selection_set("2")
     tk_root.update()
     assert panel.detail_title_var.get() == f"{shownDtm(2)} Rank #1 の試合のビルド"
-    long_name = NAMES[repo.KIND_ITEM][102]
+    long_name = NAMES[name_repo.KIND_ITEM][102]
     assert panel.detailText().split("\n") == [
         "武器\t武器種A Lv18\t戦術スキル\t戦術A Lv2",
         f"装備\t武器 {long_name} / 胴 胴A / 頭 頭A / 腕 腕A / 脚 脚A",
@@ -392,7 +392,7 @@ def testSortingByItemPutsMissingNamesLast(isolated, tk_root):
     tab.selectCharacter(10)
 
     tab.build_panel.sorter.toggle("slot0")
-    long_name = NAMES[repo.KIND_ITEM][102]
+    long_name = NAMES[name_repo.KIND_ITEM][102]
     # 名前の順(同じ名前の中は日時の新しい順のまま)。値がない試合は、向きに関係なく最後
     assert [row[2] for row in tableRows(tab)] == [long_name, "道具A", "道具A", "—"]
     assert [row[1] for row in tableRows(tab)] == ["#1", "#2", "#5", "#4"]

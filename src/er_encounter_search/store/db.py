@@ -3,11 +3,13 @@
 接続はスレッドをまたいで共有しない。スレッドごとに openDb() で開く(WAL モード)。
 """
 
+import json
 import logging
 import sqlite3
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator, Mapping
+from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Any
 
 SCHEMA_VERSION = 5
 
@@ -133,6 +135,41 @@ def openDb(path: Path | str) -> sqlite3.Connection:
         conn.close()
         raise
     return conn
+
+
+def toJson(value: Mapping[str, Any]) -> str:
+    """JSON で持つ列の値にする(同じ内容なら、いつも同じ文字列)。"""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def readDataVersion(conn: sqlite3.Connection) -> int:
+    """ほかの接続が DB を書き換えるたびに変わる番号(この接続が書き換えたときは変わらない)。"""
+    return conn.execute("PRAGMA data_version").fetchone()[0]
+
+
+def compactDb(conn: sqlite3.Connection) -> None:
+    """DB を詰め直し、WAL を空にする。消した行の中身を、ファイルから取り除くため。
+
+    ほかの接続が読み取りの途中だと WAL を空にしきれないことがあるが、その分も、
+    次に書き込んだときに上書きされる。
+    """
+    conn.execute("VACUUM")
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
+
+def copyDb(source_path: Path, target_path: Path) -> None:
+    """DB を別のファイルに写す(WAL にある分も含む)。形の更新はしない。"""
+    with (
+        closing(sqlite3.connect(str(source_path))) as source,
+        closing(sqlite3.connect(str(target_path))) as target,
+    ):
+        source.backup(target)
+
+
+def quickCheck(path: Path) -> str:
+    """DB のファイルが壊れていないかを確かめる。壊れていなければ「ok」、壊れていればその内容。"""
+    with closing(sqlite3.connect(str(path))) as conn:
+        return conn.execute("PRAGMA quick_check").fetchone()[0]
 
 
 def _readSchemaVersion(conn: sqlite3.Connection) -> int:

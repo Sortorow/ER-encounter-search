@@ -24,7 +24,7 @@ from er_encounter_search.core.sync_all import (
     describeUnreadable,
     syncAll,
 )
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, name_repo, participant_repo
 from fakes import (
     FIXTURE_MY_NICKNAME,
     L10N_URL_V1,
@@ -38,12 +38,12 @@ from fakes import (
 
 # tests/fixtures/l10n_sample.txt から取り出せる名前の件数
 SAMPLE_COUNTS = {
-    repo.KIND_CHARACTER: 11,
-    repo.KIND_ITEM: 1,
-    repo.KIND_TRAIT: 0,
-    repo.KIND_SKILL: 2,  # テスト用に足した偽の行
-    repo.KIND_MASTERY: 0,
-    repo.KIND_TACTICAL: 2,  # 偽の表と偽のスキルの名前から求めたもの
+    name_repo.KIND_CHARACTER: 11,
+    name_repo.KIND_ITEM: 1,
+    name_repo.KIND_TRAIT: 0,
+    name_repo.KIND_SKILL: 2,  # テスト用に足した偽の行
+    name_repo.KIND_MASTERY: 0,
+    name_repo.KIND_TACTICAL: 2,  # 偽の表と偽のスキルの名前から求めたもの
 }
 
 
@@ -105,8 +105,8 @@ def testRunsThreeStepsInOrder(server, conn, downloads):
     assert result.names == GameNamesOutcome(NAMES_UPDATED, SAMPLE_COUNTS)
     assert len(result.my_games.new_game_ids) == 20
     assert (result.encounters.completed, result.encounters.failed) == (2, 17)
-    assert repo.countEncounters(conn) == 43
-    assert repo.countCharacterNames(conn) == 11
+    assert participant_repo.countEncounters(conn) == 43
+    assert name_repo.countCharacterNames(conn) == 11
     # 結果は、通知した値と同じもの
     assert events[1] is result.names
     assert events[-1] is result.encounters
@@ -143,12 +143,12 @@ def testCharacterNamesFailureWarnsAndContinues(server, conn, downloads):
     result, _ = runSync(server, conn, downloads)
 
     assert result.names.ok is False
-    assert result.names.counts[repo.KIND_CHARACTER] == 0
+    assert result.names.counts[name_repo.KIND_CHARACTER] == 0
     assert "HTTP 404" in result.names.error
     assert result.names.describe().endswith("検索では番号で表示します")
     # 名前がなくても、参加者は保存する
     assert result.encounters.completed == 2
-    assert repo.countEncounters(conn) == 43
+    assert participant_repo.countEncounters(conn) == 43
 
 
 def testCharacterNamesFailureKeepsSavedNames(server, conn, downloads):
@@ -172,7 +172,7 @@ def testTacticalNamesFailureWarnsButKeepsOtherNames(server, conn, downloads):
         f"戦術スキル 0 件)。戦術スキルの名前は更新できませんでした({result.names.tactical_error})。"
         "次の同期で取り直します"
     )
-    assert repo.countCharacterNames(conn) == 11
+    assert name_repo.countCharacterNames(conn) == 11
     assert result.encounters.completed == 2
 
     # 次の同期では表だけを取り直す(言語データはダウンロードし直さない)
@@ -203,7 +203,7 @@ def testNicknameNotFoundStopsAfterNames(server, conn, downloads):
     with pytest.raises(MyNicknameNotFoundError):
         runSync(server, conn, downloads, my_nickname="Nobody")
     # 名前の手順は終わっている
-    assert repo.countCharacterNames(conn) == 11
+    assert name_repo.countCharacterNames(conn) == 11
 
 
 def testCancelBeforeStartMakesNoRequests(server, conn, downloads):

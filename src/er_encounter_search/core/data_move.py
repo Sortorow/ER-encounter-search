@@ -37,7 +37,7 @@ from er_encounter_search.config import (
     saveConfig,
     saveDataDir,
 )
-from er_encounter_search.store.db import SchemaVersionError, openDb
+from er_encounter_search.store.db import SchemaVersionError, copyDb, openDb, quickCheck
 from er_encounter_search.store.sync_lock import SYNC_LOCK_SUFFIX
 
 # DB の付属のファイル(WAL、共有メモリ、同期のロック)
@@ -136,22 +136,10 @@ def _removeQuietly(paths: list[Path]) -> None:
             pass
 
 
-def _backupDb(source_path: Path, target_path: Path) -> None:
-    """DB を写し、写したものを quick_check で確かめる。"""
-    source = sqlite3.connect(str(source_path))
-    try:
-        target = sqlite3.connect(str(target_path))
-        try:
-            source.backup(target)
-        finally:
-            target.close()
-    finally:
-        source.close()
-    check = sqlite3.connect(str(target_path))
-    try:
-        result = check.execute("PRAGMA quick_check").fetchone()[0]
-    finally:
-        check.close()
+def _copyDbSafely(source_path: Path, target_path: Path) -> None:
+    """DB を写し、写したものが壊れていないかを確かめる。"""
+    copyDb(source_path, target_path)
+    result = quickCheck(target_path)
     if result != "ok":
         raise DataMoveError(f"写した DB を確かめたところ、壊れていました: {result}")
 
@@ -175,7 +163,7 @@ def copyData(old_dir: Path, new_dir: Path) -> None:
     try:
         old_db = old_dir / DB_FILE_NAME
         if old_db.exists():
-            _backupDb(old_db, copying_db)
+            _copyDbSafely(old_db, copying_db)
             os.replace(copying_db, new_db)
         else:
             openDb(new_db).close()

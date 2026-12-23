@@ -42,10 +42,11 @@ Eternal Return の開発・運営元とは関係のない、個人が作った�
 git clone https://github.com/Sortorow/ER-encounter-search.git
 cd ER-encounter-search
 python -m venv .venv
-.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m pip install -e ".[dev]" -c packaging\constraints-dev.txt
 ```
 
-`[dev]` は、テスト(pytest、ruff)と exe 化(PyInstaller)に使うものです。動かすだけなら `-e .` で足ります。
+`[dev]` は、テストと検査(pytest、ruff、mypy)と exe 化(PyInstaller)に使うものです。動かすだけなら `-e .` で足ります。
+`-c packaging\constraints-dev.txt` は、ライブラリの版を、動作を確かめた版に揃えます。
 
 ## APIキーの置き場所
 
@@ -138,6 +139,7 @@ python -m venv .venv
 
 `dist\ER-encounter-search\` ができます。フォルダごと好きな場所にコピーし、中の `ER-encounter-search.exe` を起動します(画面だけで、CLI は含みません)。
 
+- ライブラリの版が `packaging\constraints-exe.txt` と違うと、ビルドせずに知らせます。上のインストールのコマンドで揃えられます。
 - ビルドの後で、キーのファイル、`data\private`、DB、設定ファイル、ログ、`samples` が含まれていないかを検査します。ライセンスの画面に出す文が入っているかも確かめます。
 - キーは、exe のフォルダに `data\private\my_x_api_key.txt` を置くか、環境変数 `ER_API_KEY` で渡します。
 - 署名していない exe なので、インターネット経由で受け取ったものを起動すると、Windows の警告(SmartScreen)が出ることがあります。ウイルス対策ソフトが誤って検知することもあります。
@@ -162,8 +164,11 @@ python -m venv .venv
 - テスト: `.venv\Scripts\python -m pytest`(実際の API は呼びません。偽のサーバーと、匿名化したデータ `tests/fixtures/` を使います)
 - ライセンスの画面に出す文(`src/er_encounter_search/license_texts/`)は、`.venv\Scripts\python scripts\collect_licenses.py` で集め直します。ライブラリや Python を更新して文が変わると、テストが失敗して知らせます。
 - 静的解析と整形: `.venv\Scripts\ruff check .`、`.venv\Scripts\ruff format .`
+- 型検査: `.venv\Scripts\mypy`
+- GitHub に push すると、上の検査とテストを自動で動かします(`.github/workflows/check.yml`)。
 - 設計と、これまでに決めたこと: [docs/PLAN.md](docs/PLAN.md)
 - 試合の履歴と成績の機能(作っているところ)の設計: [docs/PLAN_STATS.md](docs/PLAN_STATS.md)
+- リファクタリングの計画: [docs/PLAN_REFACTORING.md](docs/PLAN_REFACTORING.md)
 - Claude Code 向けのルール: [CLAUDE.md](CLAUDE.md)
 - `scripts/spike_api.py`、`scripts/spike_l10n.py`、`scripts/spike_stats.py`、`scripts/spike_tactical.py` は、API の確認用です。実際の API を呼び、生の応答を `samples/`(コミットしない)に保存します。
 
@@ -187,6 +192,7 @@ python -m venv .venv
 | [PyInstaller](https://github.com/pyinstaller/pyinstaller) | GPL-2.0-or-later(例外あり) | exe 化。起動の部分(ブートローダー)が exe に入るが、ライセンスの例外により、作った exe は好きなライセンスで配れる |
 | [pytest](https://github.com/pytest-dev/pytest) | MIT | テスト(exe には含まれない) |
 | [ruff](https://github.com/astral-sh/ruff) | MIT | 静的解析と整形(exe には含まれない) |
+| [mypy](https://github.com/python/mypy) | MIT | 型検査(exe には含まれない) |
 
 exe には、このほかに Python 本体(PSF License)と、Python に同梱されている部品(画面に使う Tcl/Tk、https の通信に使う OpenSSL など)が入っています。
 

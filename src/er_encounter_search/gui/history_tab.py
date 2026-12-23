@@ -19,6 +19,7 @@
 import sqlite3
 import tkinter as tk
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from tkinter import font as tkfont
 from tkinter import ttk
@@ -27,19 +28,11 @@ from typing import Any
 from er_encounter_search.config import AppConfig
 from er_encounter_search.core.build_list import listBuilds
 from er_encounter_search.core.match_history import (
-    RELATION_SELF,
     STATUS_COMPLETE,
     STATUS_FAILED,
     STATUS_NONE,
     STATUS_NOT_TARGET,
     STATUS_PENDING,
-    CharacterCount,
-    GameListItem,
-    Participant,
-    describeMissingParticipants,
-    findMyGame,
-    listMyCharacters,
-    listMyGames,
     listParticipants,
     participantStatus,
 )
@@ -53,18 +46,24 @@ from er_encounter_search.core.own_stats_view import (
     numberColumnLabels,
 )
 from er_encounter_search.display import (
+    describeMissingParticipants,
     formatCharacter,
     formatDtm,
     formatMode,
     formatParty,
     formatRank,
+    formatRelation,
 )
+from er_encounter_search.domain import API_HISTORY_DAYS, TOP_RANKS
 from er_encounter_search.gui.build_panel import BuildPanel
 from er_encounter_search.gui.widgets import (
     ALL_FILTER,
+    DEFAULT_MODE_FILTER,
     DEFAULT_PERIOD_FILTER,
+    MODE_FILTERS,
     PERIOD_FILTERS,
     TAG_LABEL,
+    ColumnSpec,
     HeadingSorter,
     TextLine,
     makeChoiceCombo,
@@ -73,7 +72,10 @@ from er_encounter_search.gui.widgets import (
     setTextLines,
     sinceForPeriod,
 )
-from er_encounter_search.store import repo
+from er_encounter_search.store import game_repo
+from er_encounter_search.store.game_filter import GameFilter
+from er_encounter_search.store.game_repo import CharacterCount, GameListItem
+from er_encounter_search.store.participant_repo import Participant
 
 TAB_TITLE = "試合の履歴"
 
@@ -88,26 +90,17 @@ CHARACTER_SAMPLE = "アアアアアアアア(999試合)"
 RANK_FILTERS: tuple[tuple[str, int | None], ...] = (
     (ALL_FILTER, None),
     ("1位だけ", 1),
-    ("3位以内だけ", 3),
+    (f"{TOP_RANKS}位以内だけ", TOP_RANKS),
 )
-# モードの絞り込み: (表示, モードの番号の組。None なら全部)。期間は widgets.PERIOD_FILTERS
-MODE_FILTERS: tuple[tuple[str, tuple[int, ...] | None], ...] = (
-    ("Normal と Rank", (2, 3)),
-    ("Normal", (2,)),
-    ("Rank", (3,)),
-    ("Cobalt", (6,)),
-    (ALL_FILTER, None),
-)
-DEFAULT_MODE_FILTER = "Normal と Rank"
 
-GAME_COLUMNS = (
+GAME_COLUMNS: tuple[ColumnSpec, ...] = (
     ("dtm", "日時", "2026-12-14 21:03", "w"),
     ("mode", "モード", "Normal", "w"),
     ("character", "キャラ", "アアアアアア", "w"),
     ("rank", "順位", "#10", "w"),
     ("status", "参加者", "取得済み", "w"),
 )
-PARTICIPANT_COLUMNS = (
+PARTICIPANT_COLUMNS: tuple[ColumnSpec, ...] = (
     ("rank", "順位", "#10", "w"),
     ("relation", "関係", "自分", "w"),
     ("nickname", "ニックネーム", "ＷＷＷＷＷＷＷＷＷＷＷＷ", "w"),
@@ -123,7 +116,6 @@ STATUS_LABELS = {
     STATUS_PENDING: "保留",
     STATUS_FAILED: "失敗",
 }
-RELATION_LABELS = {RELATION_SELF: "自分", "ally": "味方", "enemy": "敵"}
 BOT_MARK = "bot"
 
 PARTICIPANTS_PAGE_TITLE = "参加者"
@@ -154,10 +146,12 @@ NO_GAMES_MESSAGE = "自分の試合のデータがありません。「同期」
 NO_MATCHING_GAMES_MESSAGE = "この条件の試合はありません。絞り込みを変えてください"
 # ビルドの表示の、表の上の説明
 BUILDS_TITLE = "自分の試合のビルド"
-WITHOUT_STATS_NOTE = "成績がない {count} 件は出しません(API が返す直近90日より前の試合など)"
+WITHOUT_STATS_NOTE = (
+    f"成績がない {{count}} 件は出しません(API が返す直近{API_HISTORY_DAYS}日より前の試合など)"
+)
 NO_STATS_GAMES_MESSAGE = (
     "この条件で、自分の成績がある試合はありません。絞り込みを変えてください"
-    "(API が返す直近90日より前の試合には、成績がありません)"
+    f"(API が返す直近{API_HISTORY_DAYS}日より前の試合には、成績がありません)"
 )
 NO_SELECTION_MESSAGE = "左の一覧で試合を選ぶと、参加者と自分の成績を表示します"
 HISTORY_LEGEND_LINES = [
@@ -374,7 +368,7 @@ class HistoryTab:
         試合が DB になければ(削除した後など)、何もせずに False を返す。
         """
         conn = self._get_conn()
-        if conn is None or findMyGame(conn, game_id) is None:
+        if conn is None or game_repo.findMyGame(conn, game_id) is None:
             return False
         self.view_var.set(DEFAULT_VIEW_FILTER)
         self._applyView()
@@ -420,20 +414,24 @@ class HistoryTab:
             self.build_panel.frame.grid_remove()
             self.games_view.grid()
 
-    def _selectedModes(self) -> tuple[int, ...] | None:
-        return dict(MODE_FILTERS).get(self.mode_var.get())
+    def _rangeFilter(self) -> GameFilter:
+        """モードと期間だけの条件(キャラの選択肢は、この範囲の試合から作る)。"""
+        return GameFilter(
+            modes=dict(MODE_FILTERS).get(self.mode_var.get()),
+            since=sinceForPeriod(self.period_var.get(), self._now()),
+        )
 
-    def _selectedSince(self) -> str | None:
-        return sinceForPeriod(self.period_var.get(), self._now())
-
-    def _selectedMaxRank(self) -> int | None:
-        return dict(RANK_FILTERS).get(self.rank_var.get())
+    def _gameFilter(self) -> GameFilter:
+        """今の絞り込みの、すべての条件。"""
+        return replace(
+            self._rangeFilter(),
+            character_num=self._character_num,
+            max_rank=dict(RANK_FILTERS).get(self.rank_var.get()),
+        )
 
     def _refreshCharacters(self, conn: sqlite3.Connection) -> None:
         """キャラの選択肢を、モードと期間で絞り込んだ試合のキャラ(試合の多い順)にする。"""
-        characters = listMyCharacters(
-            conn, modes=self._selectedModes(), since=self._selectedSince()
-        )
+        characters = game_repo.listMyCharacters(conn, self._rangeFilter())
         self._characters = characters
         labels = [characterLabel(character) for character in characters]
         self.character_combo.configure(values=[ALL_FILTER, *labels])
@@ -467,14 +465,7 @@ class HistoryTab:
     # ---- 試合の一覧(試合の表示) ----
 
     def _refreshGames(self, conn: sqlite3.Connection) -> None:
-        games = listMyGames(
-            conn,
-            modes=self._selectedModes(),
-            since=self._selectedSince(),
-            character_num=self._character_num,
-            max_rank=self._selectedMaxRank(),
-        )
-        self._showGames(games)
+        self._showGames(game_repo.listMyGames(conn, self._gameFilter()))
         if self._selected_game_id in self._games:
             self._selectGame(self._selected_game_id)
         else:
@@ -523,7 +514,7 @@ class HistoryTab:
 
     def _isDbEmpty(self) -> bool:
         conn = self._get_conn()
-        return conn is not None and repo.countMyGames(conn) == 0
+        return conn is not None and game_repo.countMyGames(conn) == 0
 
     def onGameSelect(self, _event: object = None) -> None:
         selection = self.game_tree.selection()
@@ -547,14 +538,7 @@ class HistoryTab:
     # ---- ビルドの表示 ----
 
     def _refreshBuilds(self, conn: sqlite3.Connection) -> None:
-        build_list = listBuilds(
-            conn,
-            modes=self._selectedModes(),
-            since=self._selectedSince(),
-            character_num=self._character_num,
-            max_rank=self._selectedMaxRank(),
-            names=loadNameBook(conn),
-        )
+        build_list = listBuilds(conn, self._gameFilter(), names=loadNameBook(conn))
         if build_list.games:
             title = BUILDS_TITLE
             if build_list.without_stats:
@@ -596,7 +580,7 @@ class HistoryTab:
             f"{formatDtm(game.start_dtm)} {formatMode(game.matching_mode)} の試合"
         )
         view = describeOwnStats(
-            repo.loadMyGameStats(conn, game_id),
+            game_repo.loadMyGameStats(conn, game_id),
             matching_mode=game.matching_mode,
             names=loadNameBook(conn),
         )
@@ -639,7 +623,7 @@ def _gameSortValue(game: GameListItem, column: str) -> Any:
 def _participantValues(participant: Participant) -> tuple[str, ...]:
     return (
         formatRank(participant.game_rank),
-        RELATION_LABELS[participant.relation],
+        formatRelation(participant.relation),
         participant.nickname,
         formatCharacter(participant.character_name, participant.character_num),
         formatParty(participant.pre_made),

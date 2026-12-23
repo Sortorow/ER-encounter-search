@@ -32,7 +32,8 @@ from er_encounter_search.api.errors import ApiNotFoundError, ApiResponseError
 from er_encounter_search.api.models import GameRows, UserGameRow
 from er_encounter_search.app_log import describeError
 from er_encounter_search.core.normalize import normalizeNickname
-from er_encounter_search.store import repo
+from er_encounter_search.domain import RELATION_ALLY, RELATION_ENEMY
+from er_encounter_search.store import game_repo, meta_repo, participant_repo
 from er_encounter_search.store.db import transaction
 from er_encounter_search.time_util import nowDatetime
 
@@ -40,9 +41,6 @@ DETAIL_MAX_ATTEMPTS = 3
 # 形の問題での失敗がこれだけ続いたら、API の仕様が変わったかを確かめる
 MAX_SHAPE_FAILURES = 5
 PENDING_FALLBACK = timedelta(hours=24)
-
-RELATION_ALLY = "ally"
-RELATION_ENEMY = "enemy"
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +59,7 @@ class EncounterProgress:
     done: int
     total: int
     game_id: int
-    outcome: str  # repo.DETAIL_COMPLETE、DETAIL_PENDING、DETAIL_FAILED のどれか
+    outcome: str  # game_repo.DETAIL_COMPLETE、DETAIL_PENDING、DETAIL_FAILED のどれか
 
 
 @dataclass(frozen=True)
@@ -76,13 +74,13 @@ class EncounterSyncResult:
 
 
 def buildEncounters(
-    target: repo.DetailTarget, rows: Iterable[UserGameRow]
-) -> list[repo.EncounterRow]:
+    target: game_repo.DetailTarget, rows: Iterable[UserGameRow]
+) -> list[participant_repo.EncounterRow]:
     """試合詳細の行から、自分を除いた参加者の行を作る。
 
     同じニックネームの行が複数あれば、最初の行だけを使う。bot の行も同じように扱う。
     """
-    encounters: list[repo.EncounterRow] = []
+    encounters: list[participant_repo.EncounterRow] = []
     seen: set[str] = set()
     for row in rows:
         if row.nickname == target.my_nickname or row.nickname in seen:
@@ -90,7 +88,7 @@ def buildEncounters(
         seen.add(row.nickname)
         relation = RELATION_ALLY if row.team_number == target.my_team_number else RELATION_ENEMY
         encounters.append(
-            repo.EncounterRow(
+            participant_repo.EncounterRow(
                 game_id=target.game_id,
                 nickname=row.nickname,
                 nickname_norm=normalizeNickname(row.nickname),
@@ -115,7 +113,7 @@ def _isFinished(rows: Iterable[UserGameRow]) -> bool:
 
 def _processGame(
     conn: sqlite3.Connection,
-    target: repo.DetailTarget,
+    target: game_repo.DetailTarget,
     game_rows: GameRows,
     now: datetime,
 ) -> str:
@@ -128,23 +126,23 @@ def _processGame(
     if not _isFinished(rows) and elapsed < PENDING_FALLBACK:
         # 進行中: 参加者は保存せず、次回の同期で取り直す
         with transaction(conn):
-            repo.setDetailStatus(conn, target.game_id, repo.DETAIL_PENDING)
-        return repo.DETAIL_PENDING
+            game_repo.setDetailStatus(conn, target.game_id, game_repo.DETAIL_PENDING)
+        return game_repo.DETAIL_PENDING
 
     with transaction(conn):
-        repo.replaceEncounters(conn, target.game_id, buildEncounters(target, rows))
-        repo.setDetailComplete(conn, target.game_id, partial=game_rows.skipped > 0)
-    return repo.DETAIL_COMPLETE
+        participant_repo.replaceEncounters(conn, target.game_id, buildEncounters(target, rows))
+        game_repo.setDetailComplete(conn, target.game_id, partial=game_rows.skipped > 0)
+    return game_repo.DETAIL_COMPLETE
 
 
-def _recordFailures(conn: sqlite3.Connection, targets: Iterable[repo.DetailTarget]) -> None:
+def _recordFailures(conn: sqlite3.Connection, targets: Iterable[game_repo.DetailTarget]) -> None:
     """失敗を記録する。取得済みの試合の取り直しに失敗したときは、前に保存した参加者を使い続ける。"""
     failed_ids = [target.game_id for target in targets if not target.is_partial]
     if not failed_ids:
         return
     with transaction(conn):
         for game_id in failed_ids:
-            repo.markDetailFailed(conn, game_id)
+            game_repo.markDetailFailed(conn, game_id)
 
 
 def syncEncounters(
@@ -166,19 +164,19 @@ def syncEncounters(
     送出する。
     """
     read_version = str(models.PARSER_VERSION)
-    version_changed = repo.getMeta(conn, repo.META_DETAIL_READ_VERSION) != read_version
+    version_changed = meta_repo.getMeta(conn, meta_repo.META_DETAIL_READ_VERSION) != read_version
     if full or version_changed:
-        repo.resetDetailFailures(conn)
+        game_repo.resetDetailFailures(conn)
     targets = deque(
-        repo.selectDetailTargets(
+        game_repo.selectDetailTargets(
             conn, target_modes, DETAIL_MAX_ATTEMPTS, include_partial=version_changed
         )
     )
     total = len(targets)
-    counts = {repo.DETAIL_COMPLETE: 0, repo.DETAIL_PENDING: 0, repo.DETAIL_FAILED: 0}
+    counts = {game_repo.DETAIL_COMPLETE: 0, game_repo.DETAIL_PENDING: 0, game_repo.DETAIL_FAILED: 0}
     unreadable_count = 0
     # 形の問題で、続けて失敗した試合。仕様の変更ではないと分かるまで、失敗を記録しない
-    suspects: list[repo.DetailTarget] = []
+    suspects: list[game_repo.DetailTarget] = []
 
     def finish(cancelled: bool) -> EncounterSyncResult:
         # 仕様の変更かを確かめる前にキャンセルされたら、記録しない(次の同期で確かめる)
@@ -186,9 +184,9 @@ def syncEncounters(
             _recordFailures(conn, suspects)
         return EncounterSyncResult(
             total=total,
-            completed=counts[repo.DETAIL_COMPLETE],
-            pending=counts[repo.DETAIL_PENDING],
-            failed=counts[repo.DETAIL_FAILED],
+            completed=counts[game_repo.DETAIL_COMPLETE],
+            pending=counts[game_repo.DETAIL_PENDING],
+            failed=counts[game_repo.DETAIL_FAILED],
             cancelled=cancelled,
             unreadable_count=unreadable_count,
         )
@@ -206,14 +204,14 @@ def syncEncounters(
         except ApiNotFoundError:
             logger.warning("試合 %d の詳細がありません(404)", target.game_id)
             _recordFailures(conn, [target])
-            outcome = repo.DETAIL_FAILED
+            outcome = game_repo.DETAIL_FAILED
         except (ApiResponseError, MyRowNotFoundError) as error:
             logger.warning(
                 "試合 %d の詳細を読めませんでした: %s", target.game_id, describeError(error)
             )
             suspects.append(target)
             last_error = error
-            outcome = repo.DETAIL_FAILED
+            outcome = game_repo.DETAIL_FAILED
             if is_probe:
                 break
         else:
@@ -237,5 +235,5 @@ def syncEncounters(
             "API の仕様が変わった可能性があるので、取得をやめました"
         )
     if version_changed:
-        repo.setMeta(conn, repo.META_DETAIL_READ_VERSION, read_version)
+        meta_repo.setMeta(conn, meta_repo.META_DETAIL_READ_VERSION, read_version)
     return finish(cancelled=False)

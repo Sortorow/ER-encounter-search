@@ -33,7 +33,7 @@ from er_encounter_search.gui.search_tab import (
     NO_DATA_MESSAGE,
     NO_SELECTION_MESSAGE,
 )
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, game_repo, meta_repo
 from er_encounter_search.store.sync_lock import (
     SYNC_LOCKED_MESSAGE,
     SyncLockedError,
@@ -199,7 +199,7 @@ def widgetTexts(widget: tk.Misc) -> list[str]:
 def setLastSync(app, days_ago: int) -> None:
     value = (nowDatetime() - timedelta(days=days_ago)).replace(microsecond=0).isoformat()
     with db.transaction(app.conn):
-        repo.setMeta(app.conn, repo.META_LAST_SYNC_AT, value)
+        meta_repo.setMeta(app.conn, meta_repo.META_LAST_SYNC_AT, value)
     app.refreshLastSync()
 
 
@@ -829,7 +829,7 @@ def testDeleteFromSettingsAsksFirstThenDeletes(configured, tk_root):
         "試合ごとの自分の成績も消えます。元に戻せません。"
     )
     assert "「最新の情報を取得」では、削除した試合は取り直しません。" in message
-    assert repo.countMyGames(app.conn) == 20
+    assert game_repo.countMyGames(app.conn) == 20
 
     # [はい] なら消して、画面の検索結果からも消える
     confirm.answer = True
@@ -838,7 +838,7 @@ def testDeleteFromSettingsAsksFirstThenDeletes(configured, tk_root):
     assert dialog.deletion_message_var.get() == deleted
     assert dialog.deletion_target_var.get() == "対象: すべての試合 0 件(参加者 延べ 0 人)"
     assert str(dialog.delete_button["state"]) == "disabled"
-    assert repo.countMyGames(app.conn) == 0
+    assert game_repo.countMyGames(app.conn) == 0
     assert app.status_var.get() == deleted
     assert app.search_tab.result_var.get() == NO_DATA_MESSAGE
     assert harness.summaryRows() == []
@@ -858,7 +858,7 @@ def testDeleteRefusesWhileAnotherProcessSyncs(configured, tk_root):
         dialog.deleteSelected()
     assert dialog.deletion_message_var.get() == SYNC_LOCKED_MESSAGE
     assert str(dialog.deletion_message_label["style"]) == "Error.TLabel"
-    assert repo.countMyGames(harness.app.conn) == 20
+    assert game_repo.countMyGames(harness.app.conn) == 20
     dialog.close()
 
 
@@ -882,7 +882,7 @@ def forgetOwnStats(conn) -> None:
     """成績を保存する前の版で同期した DB と同じ状態にする。"""
     with db.transaction(conn):
         conn.execute("DELETE FROM my_game_stats")
-        repo.deleteMeta(conn, repo.META_LIST_READ_VERSION)
+        meta_repo.deleteMeta(conn, meta_repo.META_LIST_READ_VERSION)
 
 
 def testUpdateReportsOwnStatsFilledIntoExistingGames(configured, tk_root):
@@ -898,7 +898,7 @@ def testUpdateReportsOwnStatsFilledIntoExistingGames(configured, tk_root):
     assert status.startswith("最新の情報を取得しました")
     assert "自分の試合: 新規 0 件" in status
     assert "成績を埋めた試合: 20 件" in status
-    assert repo.countMyGameStats(app.conn) == 20
+    assert game_repo.countMyGameStats(app.conn) == 20
 
 
 def testMyGamesProgressShowsFilledStats(configured, tk_root):

@@ -3,6 +3,7 @@
 使い方(リポジトリのルートで):
   .venv\\Scripts\\python scripts/build_exe.py
       ビルドしてから検査する。出来上がるのは dist/ER-encounter-search/(フォルダごとコピーして使う)
+      ライブラリの版が packaging/constraints-exe.txt と違えば、ビルドしない
   .venv\\Scripts\\python scripts/build_exe.py --check-only [--app-dir <フォルダ>]
       ビルドせずに検査だけする(既定は dist/ER-encounter-search/。コピーした先も検査できる)
 
@@ -14,12 +15,15 @@ API は呼ばない。
 import argparse
 import subprocess
 import sys
+from importlib import metadata
 from pathlib import Path
 
 from er_encounter_search.licenses import LICENSE_ENTRIES, LICENSE_TEXTS_DIR, PACKAGE_NAME
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SPEC_PATH = REPO_ROOT / "packaging" / "er_encounter_search.spec"
+# exe に入るライブラリと、exe を作る道具の版
+CONSTRAINTS_PATH = REPO_ROOT / "packaging" / "constraints-exe.txt"
 # exe とフォルダの名前(プロジェクトのフォルダ名に合わせる)。spec の APP_NAME と同じにする
 APP_NAME = "ER-encounter-search"
 DIST_DIR = REPO_ROOT / "dist"
@@ -79,6 +83,29 @@ def findMissingLicenseTexts(app_dir: Path) -> list[Path]:
     return [path for path in paths if not (app_dir / path).is_file()]
 
 
+def readPinnedVersions(path: Path = CONSTRAINTS_PATH) -> dict[str, str]:
+    """固定した版({ライブラリの名前: 版})を読む。"""
+    pinned = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            name, version = line.split("==")
+            pinned[name] = version
+    return pinned
+
+
+def findVersionMismatches(pinned: dict[str, str]) -> list[str]:
+    """入っている版が、固定した版と違うライブラリの説明を返す。"""
+    mismatches = []
+    for name, version in pinned.items():
+        try:
+            installed = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            installed = "なし"
+        if installed != version:
+            mismatches.append(f"{name}: 入っている版 {installed}、固定した版 {version}")
+    return mismatches
+
+
 def build() -> None:
     """PyInstaller で exe をビルドする。失敗したら subprocess.CalledProcessError。"""
     command = [
@@ -136,6 +163,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if not args.check_only:
+        mismatches = findVersionMismatches(readPinnedVersions())
+        if mismatches:
+            print("ライブラリの版が、固定した版と違うので、ビルドしません:", file=sys.stderr)
+            for mismatch in mismatches:
+                print(f"  {mismatch}", file=sys.stderr)
+            print(
+                '  python -m pip install -e ".[dev]" -c packaging/constraints-dev.txt で揃えます',
+                file=sys.stderr,
+            )
+            return 1
         # PyInstaller の出力より先に出るように、すぐ書き出す
         print("PyInstaller で exe をビルドします", flush=True)
         try:

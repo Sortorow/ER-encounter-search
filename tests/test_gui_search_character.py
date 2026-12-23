@@ -6,17 +6,20 @@
 
 import time
 import tkinter as tk
+from dataclasses import replace
 
 import pytest
 
 from er_encounter_search import config as config_module
+from er_encounter_search.config import getDbPath
+from er_encounter_search.gui import search_tab
 from er_encounter_search.gui.app import EncounterApp
 from er_encounter_search.gui.search_tab import (
     EMPTY_QUERY_MESSAGE,
     NO_CHARACTER_MESSAGE,
     NO_SELECTION_MESSAGE,
 )
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, name_repo
 from game_data import addGame, player
 
 # 「ジャン」は「ジャンボ」の名前に含まれる
@@ -51,7 +54,7 @@ def app(isolated, tk_root):
     application = EncounterApp(tk_root)
     conn = application.conn
     with db.transaction(conn):
-        repo.replaceGameNames(conn, {repo.KIND_CHARACTER: CHARACTERS}, "/l10n/x.txt")
+        name_repo.replaceGameNames(conn, {name_repo.KIND_CHARACTER: CHARACTERS}, "/l10n/x.txt")
     # Ann は ジャン と ジャンボ、Bob は ミジャナ、Cat は アカネ を使った(カズマ は誰も使っていない)
     addGame(
         conn,
@@ -181,3 +184,36 @@ def testSetEnabledAlsoAppliesToCharacterInput(app):
     assert str(entry.cget("state")) == "disabled"
     app.search_tab.setEnabled(True)
     assert str(entry.cget("state")) == "normal"
+
+
+def testCandidatesAreRebuiltOnlyWhenTheDbChanges(app, isolated, monkeypatch):
+    """文字を打つたびには作り直さない。DB か bot の設定が変われば、次の検索で作り直す。"""
+    rebuilt: list[bool] = []
+    original = search_tab.listEncounterCharacters
+
+    def count(conn, *, exclude_bots):
+        rebuilt.append(exclude_bots)
+        return original(conn, exclude_bots=exclude_bots)
+
+    monkeypatch.setattr(search_tab, "listEncounterCharacters", count)
+    for text in ("ジ", "ジャ", "ジャン"):
+        typeCharacter(app, text)
+    assert rebuilt == []
+
+    # 同期(別の接続)で、新しいキャラの参加者が増えた。画面全体の更新を待たずに、次の検索で使える
+    other = db.openDb(getDbPath())
+    try:
+        addGame(other, 3, participants=[player("Dan", "enemy", 1, team=2, character_num=24)])
+    finally:
+        other.close()
+    typeCharacter(app, "カズマ")
+    assert rebuilt == [True]
+    assert summaryRows(app) == [("Dan", "0", "1")]
+
+    app.config = replace(app.config, exclude_bots=False)
+    typeCharacter(app, "カズマ")
+    assert rebuilt == [True, False]
+
+    # この画面の接続での変更(データの削除など)の後は、画面の更新で作り直す
+    app.refreshAll()
+    assert rebuilt == [True, False, False]

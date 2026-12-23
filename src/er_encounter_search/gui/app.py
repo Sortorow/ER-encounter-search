@@ -69,7 +69,6 @@ from er_encounter_search.core.data_deletion import (
     DeletionRange,
     DeletionSummary,
     deleteData,
-    describeResult,
     previewDeletion,
 )
 from er_encounter_search.core.data_move import (
@@ -99,11 +98,13 @@ from er_encounter_search.core.sync_all import (
     logStoppedError,
 )
 from er_encounter_search.display import (
+    describeDeletionResult,
     describeStaleSync,
     formatDtm,
     formatDuration,
     formatElapsed,
 )
+from er_encounter_search.domain import API_HISTORY_DAYS
 from er_encounter_search.gui.history_tab import TAB_TITLE as HISTORY_TAB_TITLE
 from er_encounter_search.gui.history_tab import HistoryTab
 from er_encounter_search.gui.search_tab import TAB_TITLE as SEARCH_TAB_TITLE
@@ -120,7 +121,7 @@ from er_encounter_search.gui.sync_worker import (
 )
 from er_encounter_search.gui.widgets import Tab
 from er_encounter_search.setting_items import iterSettings
-from er_encounter_search.store import repo
+from er_encounter_search.store import meta_repo
 from er_encounter_search.store.sync_lock import SyncLockedError, acquireSyncLock
 from er_encounter_search.time_util import nowDatetime
 
@@ -137,7 +138,7 @@ STEP_LABELS = {
 }
 # 手順2は、押したボタンで読み方が違う({全体か: 文})
 MY_GAMES_STEP_LABELS = {
-    True: "自分の試合一覧を、直近90日分すべて読み直しています",
+    True: f"自分の試合一覧を、直近{API_HISTORY_DAYS}日分すべて読み直しています",
     False: "自分の試合一覧の、新しい分を取得しています",
 }
 # 状態の欄で使う、押したボタンの操作の名前とボタンの名前({全体か: (操作, ボタン)})
@@ -430,7 +431,7 @@ class EncounterApp:
         if self.conn is None:
             self.last_sync_var.set("")
             return
-        value = repo.getMeta(self.conn, repo.META_LAST_SYNC_AT)
+        value = meta_repo.getMeta(self.conn, meta_repo.META_LAST_SYNC_AT)
         if value is None:
             self.last_sync_var.set("最終同期: まだ同期していません")
             self._showSyncWarning(None)
@@ -544,7 +545,7 @@ class EncounterApp:
         )
 
     def _loadUnknownFields(self) -> dict[str, str]:
-        return repo.loadUnknownFields(self.conn) if self.conn is not None else {}
+        return meta_repo.loadUnknownFields(self.conn) if self.conn is not None else {}
 
     def _onSettingsSaved(self, config: AppConfig) -> None:
         changed = [
@@ -584,7 +585,7 @@ class EncounterApp:
         with acquireSyncLock(db_path):
             summary = deleteData(conn, deletion_range, self._now())
         logger.info("データを削除しました: 試合 %d 件", summary.game_count)
-        self._setStatus(describeResult(summary))
+        self._setStatus(describeDeletionResult(summary))
         self.refreshAll()
         return summary
 

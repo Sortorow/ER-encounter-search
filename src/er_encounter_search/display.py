@@ -1,11 +1,29 @@
 """表示用の整形(CLI と GUI で共通)。docs/PLAN.md 3章・4.3節。"""
 
+from collections.abc import Collection
 from datetime import datetime, timedelta
 
-MODE_NAMES = {2: "Normal", 3: "Rank", 6: "Cobalt"}
+from er_encounter_search.core.data_deletion import DeletionSummary
+from er_encounter_search.core.encounter_sync import DETAIL_MAX_ATTEMPTS
+from er_encounter_search.core.match_history import (
+    STATUS_COMPLETE,
+    STATUS_FAILED,
+    STATUS_NOT_TARGET,
+    STATUS_PENDING,
+    participantStatus,
+)
+from er_encounter_search.domain import (
+    API_HISTORY_DAYS,
+    MODE_NAMES,
+    RELATION_ALLY,
+    RELATION_ENEMY,
+    RELATION_SELF,
+)
+from er_encounter_search.store.game_repo import GameListItem
 
-# API が返す試合一覧の範囲(直近90日)と、同期を促す警告を出し始める日数(PLAN.md 3章)
-API_HISTORY_DAYS = 90
+RELATION_LABELS = {RELATION_SELF: "自分", RELATION_ALLY: "味方", RELATION_ENEMY: "敵"}
+
+# 同期を促す警告を出し始める日数(API_HISTORY_DAYS を超える前に知らせる。PLAN.md 3章)
 SYNC_WARNING_DAYS = 80
 STALE_SYNC_REQUEST = "早めに最新の情報を取得してください"
 
@@ -31,7 +49,7 @@ def formatMode(matching_mode: int) -> str:
 
 
 def formatRelation(relation: str) -> str:
-    return "味方" if relation == "ally" else "敵"
+    return RELATION_LABELS[relation]
 
 
 def formatRank(rank: int | None) -> str:
@@ -94,3 +112,65 @@ def describeStaleSync(last_sync: datetime, now: datetime) -> str | None:
             f"{API_HISTORY_DAYS}日を超えると古い試合を取りこぼします。{STALE_SYNC_REQUEST}"
         )
     return None
+
+
+def describeMissingParticipants(game: GameListItem, target_modes: Collection[int]) -> str | None:
+    """参加者を出せない理由。参加者を取得済みなら None。"""
+    status = participantStatus(game, target_modes)
+    if status == STATUS_COMPLETE:
+        return None
+    if status == STATUS_NOT_TARGET:
+        return (
+            f"{formatMode(game.matching_mode)} は「設定」の「対象モード」に入っていないので、"
+            "参加者を取得していません"
+        )
+    if status == STATUS_PENDING:
+        return (
+            "取得したときに試合が終わっていなかったので、保留にしています。次の同期で取り直します"
+        )
+    if status == STATUS_FAILED:
+        if game.detail_attempts >= DETAIL_MAX_ATTEMPTS:
+            return (
+                f"参加者の取得に {game.detail_attempts} 回失敗しました。"
+                "「同期」を押すと、もう一度取り直します"
+            )
+        return f"参加者の取得に失敗しました({game.detail_attempts} 回)。次の同期で取り直します"
+    return "参加者をまだ取得していません。「最新の情報を取得」を押すと取得します"
+
+
+def describeDeletionTarget(summary: DeletionSummary) -> str:
+    """対象の説明(「2025-12-15 21:03 より前の試合 3 件(参加者 延べ 60 人)」など)。"""
+    if summary.deletion_range.older_than_days is None:
+        games = f"すべての試合 {summary.game_count} 件"
+    else:
+        games = f"{formatDtm(summary.cutoff)} より前の試合 {summary.game_count} 件"
+    return f"{games}(参加者 延べ {summary.encounter_count} 人)"
+
+
+def describeDeletionConfirmation(summary: DeletionSummary) -> str:
+    """削除する前の確認の文。"""
+    lines = [
+        f"{describeDeletionTarget(summary)}を削除します。試合ごとの自分の成績も消えます。元に戻せません。"
+    ]
+    recoverable = summary.game_count - summary.unrecoverable_count
+    if summary.unrecoverable_count == 0:
+        lines.append(f"直近{API_HISTORY_DAYS}日の試合なので、「同期」を押すと取り直せます。")
+    elif recoverable == 0:
+        lines.append(f"どれも{API_HISTORY_DAYS}日より前の試合なので、同期しても戻りません。")
+    else:
+        lines.append(
+            f"このうち {summary.unrecoverable_count} 件は{API_HISTORY_DAYS}日より前の試合なので、"
+            f"同期しても戻りません(残りの {recoverable} 件は「同期」で取り直せます)。"
+        )
+    lines.append("「最新の情報を取得」では、削除した試合は取り直しません。")
+    return "\n".join(lines)
+
+
+def describeDeletionResult(summary: DeletionSummary) -> str:
+    """削除した後の文。"""
+    if summary.game_count == 0:
+        return "削除する試合はありませんでした"
+    return (
+        f"試合 {summary.game_count} 件と、その参加者 延べ {summary.encounter_count} 人を"
+        "削除しました"
+    )

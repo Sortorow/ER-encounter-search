@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from er_encounter_search.display import MODE_NAMES
+from er_encounter_search.domain import DEFAULT_MODES, MODE_NAMES, SELECTABLE_MODES
 from er_encounter_search.setting_items import (
     ChoicesItem,
     FlagItem,
@@ -49,9 +49,6 @@ LOCATION_FILE_NAME = "location.json"
 LOCATION_KEY = "data_dir"
 ENV_API_KEY = "ER_API_KEY"
 DEFAULT_API_KEY_RELATIVE_PATH = Path("data") / "private" / "my_x_api_key.txt"
-# 画面で選べる対象モード。Cobalt は、味方と敵の判定などを実データで確かめていないため、選べない
-# (2026-12-14 ユーザー決定)
-SELECTABLE_MODES = (2, 3)
 # 以前の設定の項目。知らない項目と違い、保存するときに残さない
 RETIRED_KEYS = frozenset({"db_path"})
 BROKEN_CONFIG_PROBLEM = (
@@ -112,7 +109,7 @@ class AppConfig:
         ),
     )
     target_modes: list[int] = settingField(
-        [2, 3],
+        list(DEFAULT_MODES),
         ChoicesItem(
             label="対象モード",
             # 文の途中で折り返さないように、文ごとに改行する

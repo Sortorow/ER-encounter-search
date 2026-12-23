@@ -1,7 +1,7 @@
 """自分の成績の表示(core/own_stats_view.py)のテスト。名前も成績も、すべて偽の値。"""
 
 from er_encounter_search.core import own_stats_view as view
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, name_repo
 from fakes import FAKE_OWN_STATS
 
 NAMES = view.NameBook(
@@ -180,14 +180,14 @@ def testLoadNameBookReadsEachKind():
     conn = db.openDb(":memory:")
     try:
         with db.transaction(conn):
-            repo.replaceGameNames(
+            name_repo.replaceGameNames(
                 conn,
                 {
-                    repo.KIND_CHARACTER: {1: "キャラA"},
-                    repo.KIND_ITEM: {101101: "道具A"},
-                    repo.KIND_TRAIT: {7000000: "特性A"},
-                    repo.KIND_MASTERY: {6: "武器A"},
-                    repo.KIND_TACTICAL: {10: "戦術A"},
+                    name_repo.KIND_CHARACTER: {1: "キャラA"},
+                    name_repo.KIND_ITEM: {101101: "道具A"},
+                    name_repo.KIND_TRAIT: {7000000: "特性A"},
+                    name_repo.KIND_MASTERY: {6: "武器A"},
+                    name_repo.KIND_TACTICAL: {10: "戦術A"},
                 },
                 "u",
             )

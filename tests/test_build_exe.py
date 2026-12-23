@@ -155,3 +155,31 @@ def testSpecIncludesOnlyLicenseTextsAndHasNoConsole():
     assert "upx=False," in text
     assert "private" not in text
     assert "my_x_api_key" not in text
+
+
+def testInstalledVersionsMatchThePinnedOnes():
+    """今の環境が、exe を作る版と同じか。違えば、constraints-exe.txt のとおりに入れ直す。"""
+    pinned = build_exe.readPinnedVersions()
+    assert "requests" in pinned and "pyinstaller" in pinned
+    assert build_exe.findVersionMismatches(pinned) == []
+
+
+def testEveryLibraryInTheExeIsPinned():
+    """ライセンスの画面に出すライブラリ(Python 本体を除く)は、すべて版を固定してある。"""
+    pinned = {name.lower() for name in build_exe.readPinnedVersions()}
+    libraries = {entry.name.lower() for entry in build_exe.LICENSE_ENTRIES}
+    assert libraries - pinned <= {"python", "er encounter", "er-encounter-search"}
+
+
+def testBuildStopsWhenVersionsDiffer(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "constraints.txt"
+    path.write_text("# 説明\n\nrequests==0.0.1\nno-such-library==1.0\n", encoding="utf-8")
+    pinned = build_exe.readPinnedVersions(path)
+    assert pinned == {"requests": "0.0.1", "no-such-library": "1.0"}
+
+    monkeypatch.setattr(build_exe, "readPinnedVersions", lambda: pinned)
+    monkeypatch.setattr(build_exe, "build", lambda: pytest.fail("ビルドしてはいけない"))
+    assert build_exe.main([]) == 1
+    message = capsys.readouterr().err
+    assert "固定した版 0.0.1" in message
+    assert "no-such-library: 入っている版 なし、固定した版 1.0" in message

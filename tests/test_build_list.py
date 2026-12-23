@@ -2,7 +2,8 @@
 
 from er_encounter_search.core.build_list import listBuilds
 from er_encounter_search.core.own_stats_view import NameBook
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, name_repo
+from er_encounter_search.store.game_filter import GameFilter
 from game_data import addGame
 
 NAMES = NameBook(
@@ -28,7 +29,9 @@ def build(weapon_item: int, core: int = 7000) -> dict:
 def makeDb():
     conn = db.openDb(":memory:")
     with db.transaction(conn):
-        repo.replaceGameNames(conn, {repo.KIND_CHARACTER: {10: "キャラA", 11: "キャラB"}}, "u")
+        name_repo.replaceGameNames(
+            conn, {name_repo.KIND_CHARACTER: {10: "キャラA", 11: "キャラB"}}, "u"
+        )
     return conn
 
 
@@ -60,14 +63,10 @@ SINCE = "2026-11-01T00:00:00+09:00"
 
 
 def builds(conn, *, character_num=10, modes=NORMAL_AND_RANK, since=SINCE, max_rank=None):
-    return listBuilds(
-        conn,
-        modes=modes,
-        since=since,
-        character_num=character_num,
-        max_rank=max_rank,
-        names=NAMES,
+    game_filter = GameFilter(
+        modes=modes, since=since, character_num=character_num, max_rank=max_rank
     )
+    return listBuilds(conn, game_filter, names=NAMES)
 
 
 def testBuildsAreNewestFirstAndCountGamesWithoutStats():

@@ -41,9 +41,6 @@ from er_encounter_search.core.data_deletion import (
     DeletionRange,
     DeletionRangeError,
     deleteData,
-    describeConfirmation,
-    describeResult,
-    describeTarget,
     previewDeletion,
 )
 from er_encounter_search.core.encounter_sync import (
@@ -57,12 +54,7 @@ from er_encounter_search.core.my_games_sync import (
     MyNicknameNotFoundError,
     syncMyGames,
 )
-from er_encounter_search.core.search_local import (
-    EncounterDetail,
-    PlayerSummary,
-    listEncounters,
-    searchPlayers,
-)
+from er_encounter_search.core.search_local import searchPlayers
 from er_encounter_search.core.sync_all import (
     NICKNAME_MISSING_MESSAGE,
     GameNamesOutcome,
@@ -75,6 +67,9 @@ from er_encounter_search.core.sync_all import (
 )
 from er_encounter_search.display import (
     ENCOUNTER_LEGEND_LINES,
+    describeDeletionConfirmation,
+    describeDeletionResult,
+    describeDeletionTarget,
     describeStaleSync,
     formatCharacter,
     formatDtm,
@@ -84,9 +79,11 @@ from er_encounter_search.display import (
     formatRank,
     formatRelation,
 )
+from er_encounter_search.domain import API_HISTORY_DAYS
 from er_encounter_search.setting_items import SettingError, iterSettings
-from er_encounter_search.store import repo
+from er_encounter_search.store import game_repo, meta_repo, name_repo, participant_repo
 from er_encounter_search.store.db import SchemaVersionError, openDb
+from er_encounter_search.store.participant_repo import EncounterDetail, PlayerSummary
 from er_encounter_search.store.sync_lock import SyncLockedError, acquireSyncLock
 from er_encounter_search.text_table import formatTable
 from er_encounter_search.time_util import nowDatetime
@@ -150,13 +147,13 @@ def runConfig(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def loadSyncConfig() -> AppConfig | None:
-    """同期に必要な設定を読む。自分のニックネームが未設定なら、案内を出して None を返す。"""
+def loadSyncConfig() -> tuple[AppConfig, str] | None:
+    """同期に必要な設定と、自分のニックネームを読む。未設定なら、案内を出して None を返す。"""
     config = loadCliConfig()
     if not config.my_nickname:
         print(NICKNAME_MISSING_MESSAGE, file=sys.stderr)
         return None
-    return config
+    return config, config.my_nickname
 
 
 def printMyGamesProgress(progress: MyGamesProgress) -> None:
@@ -170,7 +167,7 @@ def printMyGamesProgress(progress: MyGamesProgress) -> None:
 def printMyGamesResult(conn: sqlite3.Connection, result: MyGamesSyncResult) -> None:
     print(
         f"自分の試合一覧: 新規 {len(result.new_game_ids)} 件、"
-        f"保存済みの合計 {repo.countMyGames(conn)} 件"
+        f"保存済みの合計 {game_repo.countMyGames(conn)} 件"
     )
     if result.restored_count:
         print(f"  削除した範囲の試合 {result.restored_count} 件を取り直しました(新規に含みます)")
@@ -202,7 +199,8 @@ def printEncounterResult(conn: sqlite3.Connection, result: EncounterSyncResult) 
         print("  新しく取得する試合詳細はありません")
     print(
         f"試合詳細: 確定 {result.completed} 件、保留 {result.pending} 件、"
-        f"失敗 {result.failed} 件。保存済みの参加者は延べ {repo.countEncounters(conn)} 人"
+        f"失敗 {result.failed} 件。"
+        f"保存済みの参加者は延べ {participant_repo.countEncounters(conn)} 人"
     )
     if result.pending:
         print("  保留は進行中の試合です。次回の同期で取り直します")
@@ -215,9 +213,10 @@ def printEncounterResult(conn: sqlite3.Connection, result: EncounterSyncResult) 
 
 
 def runSyncMyGames(args: argparse.Namespace) -> int:
-    config = loadSyncConfig()
-    if config is None:
+    loaded = loadSyncConfig()
+    if loaded is None:
         return EXIT_CONFIG_ERROR
+    config, my_nickname = loaded
     key = resolveApiKey(config)
     print(f"APIキー: {key.source}")
 
@@ -228,7 +227,7 @@ def runSyncMyGames(args: argparse.Namespace) -> int:
         conn = openDb(db_path)
         try:
             # 差分だけを読む(削除した範囲は取り直さない)。全体を読み直すのは sync
-            result = syncMyGames(client, conn, config.my_nickname, on_progress=printMyGamesProgress)
+            result = syncMyGames(client, conn, my_nickname, on_progress=printMyGamesProgress)
             printMyGamesResult(conn, result)
         finally:
             conn.close()
@@ -242,9 +241,10 @@ def runSync(args: argparse.Namespace) -> int:
     手順は GUI と共通(core/sync_all.py)。ここでは進捗を端末に表示するだけ。
     中断は Ctrl+C(KeyboardInterrupt)で行う。
     """
-    config = loadSyncConfig()
-    if config is None:
+    loaded = loadSyncConfig()
+    if loaded is None:
         return EXIT_CONFIG_ERROR
+    config, my_nickname = loaded
     key = resolveApiKey(config)
     print(f"APIキー: {key.source}")
 
@@ -257,7 +257,7 @@ def runSync(args: argparse.Namespace) -> int:
             syncAll(
                 client,
                 conn,
-                my_nickname=config.my_nickname,
+                my_nickname=my_nickname,
                 target_modes=config.target_modes,
                 full=args.full,
                 session_factory=createDownloadSession,
@@ -326,7 +326,7 @@ def formatEncounterTable(details: list[EncounterDetail]) -> list[str]:
 
 def printStaleSyncWarning(conn: sqlite3.Connection) -> None:
     """最終同期から80日を超えていれば、同期を促す(PLAN.md 3章)。"""
-    last_sync_at = repo.getMeta(conn, repo.META_LAST_SYNC_AT)
+    last_sync_at = meta_repo.getMeta(conn, meta_repo.META_LAST_SYNC_AT)
     if last_sync_at is None:
         return
     message = describeStaleSync(datetime.fromisoformat(last_sync_at), nowDatetime())
@@ -353,7 +353,7 @@ def runSearch(args: argparse.Namespace) -> int:
 
     conn = openDb(db_path)
     try:
-        if repo.countEncounters(conn) == 0:
+        if participant_repo.countEncounters(conn) == 0:
             print(no_data_message)
             return EXIT_OK
         printStaleSyncWarning(conn)
@@ -375,7 +375,9 @@ def runSearch(args: argparse.Namespace) -> int:
         # 1人だけ見つかったとき、または --games のときは、試合の一覧も表示する
         if args.games or (len(summaries) == 1 and not has_more):
             for summary in summaries:
-                details = listEncounters(conn, summary.nickname, exclude_bots=exclude_bots)
+                details = participant_repo.listEncounters(
+                    conn, summary.nickname, exclude_bots=exclude_bots
+                )
                 print()
                 print(f"{summary.nickname} と同じだった試合({len(details)} 件、新しい順)")
                 for line in formatEncounterTable(details):
@@ -384,7 +386,7 @@ def runSearch(args: argparse.Namespace) -> int:
             print()
             for line in ENCOUNTER_LEGEND_LINES:
                 print(f"  {line}")
-            if repo.countCharacterNames(conn) == 0:
+            if name_repo.countCharacterNames(conn) == 0:
                 print(
                     "  キャラクター名をまだ取得していないので、番号で表示しています。"
                     "sync を実行すると名前を取得します"
@@ -416,9 +418,9 @@ def runDeleteData(args: argparse.Namespace) -> int:
         finally:
             conn.close()
         if summary.game_count == 0:
-            print(f"対象: {describeTarget(summary)}。削除する試合はありません")
+            print(f"対象: {describeDeletionTarget(summary)}。削除する試合はありません")
             return EXIT_OK
-        print(describeConfirmation(summary))
+        print(describeDeletionConfirmation(summary))
         print("削除するには、--yes を付けてもう一度実行してください")
         return EXIT_OK
 
@@ -429,7 +431,7 @@ def runDeleteData(args: argparse.Namespace) -> int:
             summary = deleteData(conn, deletion_range, nowDatetime())
         finally:
             conn.close()
-    print(describeResult(summary))
+    print(describeDeletionResult(summary))
     return EXIT_OK
 
 
@@ -458,7 +460,10 @@ def buildParser() -> argparse.ArgumentParser:
 
     sync_parser = subparsers.add_parser(
         "sync",
-        help="同期する。直近90日分の試合を読み直し、参加者を保存する(方式A。削除した範囲も取り直す)",
+        help=(
+            f"同期する。直近{API_HISTORY_DAYS}日分の試合を読み直し、参加者を保存する"
+            "(方式A。削除した範囲も取り直す)"
+        ),
     )
     sync_parser.set_defaults(handler=runSync, full=True, writes_log=True)
 

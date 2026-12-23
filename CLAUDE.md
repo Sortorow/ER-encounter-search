@@ -15,10 +15,12 @@
 
 ## 開発
 
-- Python 3.15。仮想環境は .venv(`python -m venv .venv` → `.venv\Scripts\python -m pip install -e ".[dev]"`)
+- Python 3.15。仮想環境は .venv(`python -m venv .venv` → `.venv\Scripts\python -m pip install -e ".[dev]" -c packaging\constraints-dev.txt`)
 - テスト: `.venv\Scripts\python -m pytest`
 - 静的解析・整形: `.venv\Scripts\ruff check .` と `.venv\Scripts\ruff format .`
-- 各作業の最後に pytest と ruff を通す
+- 型検査: `.venv\Scripts\mypy`
+- 各作業の最後に pytest、ruff、mypy を通す
+- ライブラリの版は packaging/constraints-exe.txt と constraints-dev.txt に固定してある。上げるときは、そこを書き換えて入れ直し、`scripts\collect_licenses.py` でライセンス文を集め直す
 - 命名: 関数は lowerCamelCase、変数は lower_snake_case、定数は UPPER_SNAKE_CASE、クラスは UpperPascalCase、ファイル名は snake_case。テスト関数は `testXxx`。コメントは日本語
 
 ## 仕様の参照先

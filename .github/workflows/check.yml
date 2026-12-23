@@ -1,0 +1,44 @@
+# push するたびに、静的解析、型検査、テストを動かす。docs/PLAN.md 7章。
+# 実際の API は呼ばない(APIキーも登録しない)。
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # 画面(tkinter)のテストも動かすので、使う人と同じ Windows にする
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      # 日本語の表示で止まらないようにする
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          # exe を作る PC と同じ版にする。上げるときは、PC の Python も上げて、
+          # scripts/collect_licenses.py でライセンス文を集め直す
+          python-version: "3.15.2"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            packaging/constraints-*.txt
+      - name: ライブラリを入れる
+        run: python -m pip install -e ".[dev]" -c packaging/constraints-dev.txt
+      - name: 静的解析
+        run: ruff check .
+      - name: 整形
+        run: ruff format --check .
+      - name: 型検査
+        run: mypy
+      # 画面のテストは、Tk を起動できないと飛ばされる。飛ばしたまま成功にしない
+      - name: 画面を出せるか
+        run: python -c "import tkinter; tkinter.Tk().destroy()"
+      - name: テスト
+        run: python -m pytest

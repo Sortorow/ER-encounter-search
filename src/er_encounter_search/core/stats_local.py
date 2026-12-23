@@ -10,7 +10,7 @@
   敵のキャラには、対象の試合のうち、そのキャラが敵にいた試合の割合も出す。
 - 1位率は、順位が1の試合の割合(victory は保存していないため)。
 - 時刻と曜日は、保存しているオフセットのままの時刻で数える(UTC に直さない)。
-- Cobalt は集計しない(順位の意味が違うため)。modes に 6 があっても除く。
+- 順位を数えないモード(domain.UNRANKED_MODES。Cobalt)は、絞り込みで選ばれていても除く。
 
 回数の切り口(computeCounts)は、自分が倒したキャラ(killDetails)と、自分を倒したキャラ
 (deathDetails)の回数を数える。
@@ -18,15 +18,16 @@
 - 敵にいた試合の数は、対象の試合のうち参加者を取得済みの試合で数える。回数に合わせて bot も含める。
 """
 
-import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from datetime import datetime
 
-from er_encounter_search.core.search_local import BOT_FILTER
-from er_encounter_search.store import repo
+from er_encounter_search.domain import RELATION_ALLY, RELATION_ENEMY, TOP_RANKS, UNRANKED_MODES
+from er_encounter_search.store import game_repo, name_repo, participant_repo
+from er_encounter_search.store.game_filter import GameFilter
+from er_encounter_search.store.game_repo import RankedGame
 
 VIEW_MY_CHARACTER = "my_character"
 VIEW_ALLY_CHARACTER = "ally_character"
@@ -53,9 +54,6 @@ PARTICIPANT_VIEWS = frozenset({VIEW_ALLY_CHARACTER, VIEW_ENEMY_CHARACTER})
 CHARACTER_VIEWS = frozenset(
     {VIEW_MY_CHARACTER, VIEW_ALLY_CHARACTER, VIEW_ENEMY_CHARACTER, VIEW_KILLED, VIEW_KILLED_BY}
 )
-
-MODE_COBALT = 6
-TOP_RANKS = 3
 
 
 @dataclass(frozen=True)
@@ -133,18 +131,6 @@ class CountTable:
 AVERAGE_KEYS = ("playerKill", "playerAssistant", "playerDeaths", "damageToPlayer")
 
 
-@dataclass(frozen=True)
-class _Game:
-    game_id: int
-    start_dtm: str
-    my_character_num: int | None
-    my_rank: int
-    has_stats: bool = False
-    # AVERAGE_KEYS の値(成績がない、または数値でなければ None)
-    numbers: tuple[float | None, ...] = (None,) * len(AVERAGE_KEYS)
-    pre_made: int | None = None
-
-
 def summarizeRanks(ranks: Iterable[int]) -> RankStats:
     values = list(ranks)
     if not values:
@@ -158,111 +144,22 @@ def summarizeRanks(ranks: Iterable[int]) -> RankStats:
     )
 
 
-def _numberOrNone(value: object) -> float | None:
-    """数値なら float にして返す(SQLite の json_extract は、数値を int か float で返す)。"""
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
-
-def _jsonValue(key: str, types: tuple[str, ...]) -> str:
-    """成績の key の値を取り出す SQL の式。JSON の型が types のどれかでなければ NULL にする。
-
-    json_extract は JSON の true と false を 1 と 0 にして返すので、そのままでは数値と区別できない。
-    そのため json_type で型を見る。
-    """
-    path = f"'$.{key}'"
-    kinds = ", ".join(f"'{kind}'" for kind in types)
-    return (
-        f"CASE WHEN json_type(s.stats_json, {path}) IN ({kinds}) "
-        f"THEN json_extract(s.stats_json, {path}) END"
-    )
-
-
-def summarizeOwn(games: Iterable[_Game]) -> OwnAverages:
+def summarizeOwn(games: Iterable[RankedGame]) -> OwnAverages:
     with_stats = [game for game in games if game.has_stats]
     averages: list[float | None] = []
     for index in range(len(AVERAGE_KEYS)):
-        values = [game.numbers[index] for game in with_stats if game.numbers[index] is not None]
+        numbers = [game.numbers[index] for game in with_stats]
+        values = [number for number in numbers if number is not None]
         averages.append(sum(values) / len(values) if values else None)
     return OwnAverages(len(with_stats), *averages)
 
 
-def _targetGames(
-    conn: sqlite3.Connection,
-    *,
-    modes: Collection[int],
-    since: str | None,
-    require_participants: bool,
-) -> list[_Game]:
-    mode_list = sorted(set(modes) - {MODE_COBALT})
-    if not mode_list:
-        return []
-    conditions = [
-        f"g.matching_mode IN ({','.join('?' for _ in mode_list)})",
-        "g.my_game_rank IS NOT NULL",
-    ]
-    params: list[object] = list(mode_list)
-    if since is not None:
-        conditions.append("unixepoch(g.start_dtm) >= unixepoch(?)")
-        params.append(since)
-    if require_participants:
-        conditions.append("g.detail_status = ?")
-        params.append(repo.DETAIL_COMPLETE)
-    extracted = ", ".join(
-        f"{_jsonValue(key, ('integer', 'real'))} AS value{index}"
-        for index, key in enumerate(AVERAGE_KEYS)
-    )
-    rows = conn.execute(
-        f"""
-        SELECT g.game_id, g.start_dtm, g.my_character_num, g.my_game_rank,
-               s.game_id IS NOT NULL AS has_stats,
-               {_jsonValue("preMade", ("integer",))} AS pre_made,
-               {extracted}
-        FROM my_games g
-        LEFT JOIN my_game_stats s ON s.game_id = g.game_id
-        WHERE {" AND ".join(conditions)}
-        """,
-        params,
-    ).fetchall()
-    return [
-        _Game(
-            row["game_id"],
-            row["start_dtm"],
-            row["my_character_num"],
-            row["my_game_rank"],
-            has_stats=bool(row["has_stats"]),
-            numbers=tuple(
-                _numberOrNone(row[f"value{index}"]) for index in range(len(AVERAGE_KEYS))
-            ),
-            # 人数は1以上の整数だけ(0 は bot の値)
-            pre_made=row["pre_made"]
-            if type(row["pre_made"]) is int and row["pre_made"] >= 1
-            else None,
-        )
-        for row in rows
-    ]
+def _withoutUnranked(game_filter: GameFilter) -> GameFilter:
+    """順位を数えないモードの試合を除く条件にする。"""
+    return replace(game_filter, excluded_modes={*game_filter.excluded_modes, *UNRANKED_MODES})
 
 
-def _characterPairs(
-    conn: sqlite3.Connection, relation: str, *, exclude_bots: bool
-) -> dict[int, set[int]]:
-    """{game_id: その試合で relation の側にいたキャラの番号の集合}(キャラが分からない行は除く)。"""
-    rows = conn.execute(
-        f"""
-        SELECT DISTINCT e.game_id, e.character_num
-        FROM encounters e
-        WHERE e.relation = :relation
-          AND e.character_num IS NOT NULL
-          AND {BOT_FILTER}
-        """,
-        {"relation": relation, "exclude_bots": int(exclude_bots)},
-    ).fetchall()
-    pairs: dict[int, set[int]] = defaultdict(set)
-    for row in rows:
-        pairs[row["game_id"]].add(row["character_num"])
-    return pairs
-
-
-def _groupKey(view: str, game: _Game) -> int | None:
+def _groupKey(view: str, game: RankedGame) -> int | None:
     if view == VIEW_MY_CHARACTER:
         return game.my_character_num
     if view == VIEW_PARTY:
@@ -278,23 +175,20 @@ def _sortRows(rows: list[StatsRow]) -> list[StatsRow]:
 
 
 def computeStats(
-    conn: sqlite3.Connection,
-    view: str,
-    *,
-    modes: Collection[int],
-    since: str | None,
-    exclude_bots: bool,
+    conn: sqlite3.Connection, view: str, game_filter: GameFilter, *, exclude_bots: bool
 ) -> StatsTable:
-    """切り口(VIEW_...)ごとに集計する。
+    """条件に合う試合を、切り口(VIEW_...)ごとに集計する。
 
-    modes: 数える試合のモード(Cobalt は除く)。
-    since: 開始日時がこの日時(オフセット付きの ISO 8601)以降の試合だけ(None なら全部)。
     exclude_bots: 味方のキャラ、敵のキャラで、bot を除くか。
     """
     if view not in VIEWS:
         raise ValueError(f"知らない切り口です: {view}")
-    games = _targetGames(
-        conn, modes=modes, since=since, require_participants=view in PARTICIPANT_VIEWS
+    game_filter = _withoutUnranked(game_filter)
+    games = game_repo.listRankedGames(
+        conn,
+        game_filter,
+        number_keys=AVERAGE_KEYS,
+        require_participants=view in PARTICIPANT_VIEWS,
     )
     overall = StatsRow(
         key=None,
@@ -302,18 +196,20 @@ def computeStats(
         stats=summarizeRanks(game.my_rank for game in games),
         averages=summarizeOwn(games),
     )
-    groups: dict[int | None, list[_Game]] = defaultdict(list)
+    groups: dict[int | None, list[RankedGame]] = defaultdict(list)
     if view in PARTICIPANT_VIEWS:
-        relation = "ally" if view == VIEW_ALLY_CHARACTER else "enemy"
-        pairs = _characterPairs(conn, relation, exclude_bots=exclude_bots)
+        relation = RELATION_ALLY if view == VIEW_ALLY_CHARACTER else RELATION_ENEMY
+        characters = participant_repo.loadCharactersByGame(
+            conn, relation, game_filter, exclude_bots=exclude_bots
+        )
         for game in games:
-            for character_num in pairs.get(game.game_id, ()):
+            for character_num in characters.get(game.game_id, ()):
                 groups[character_num].append(game)
     else:
         for game in games:
             groups[_groupKey(view, game)].append(game)
 
-    names = repo.loadCharacterNames(conn) if view in CHARACTER_VIEWS else {}
+    names = name_repo.loadCharacterNames(conn) if view in CHARACTER_VIEWS else {}
     rows = [
         StatsRow(
             key=key,
@@ -338,53 +234,28 @@ def _countsOf(value: object) -> dict[int, int]:
     return counts
 
 
-def computeCounts(
-    conn: sqlite3.Connection,
-    view: str,
-    *,
-    modes: Collection[int],
-    since: str | None,
-) -> CountTable:
-    """回数の切り口(COUNT_VIEWS)を数える。modes と since は computeStats と同じ。"""
+def computeCounts(conn: sqlite3.Connection, view: str, game_filter: GameFilter) -> CountTable:
+    """条件に合う試合で、回数の切り口(COUNT_VIEWS)を数える。"""
     if view not in COUNT_VIEWS:
         raise ValueError(f"知らない切り口です: {view}")
-    detail_key = COUNT_VIEWS[view]
-    mode_list = sorted(set(modes) - {MODE_COBALT})
-    rows = []
-    if mode_list:
-        conditions = [f"g.matching_mode IN ({','.join('?' for _ in mode_list)})"]
-        params: list[object] = list(mode_list)
-        if since is not None:
-            conditions.append("unixepoch(g.start_dtm) >= unixepoch(?)")
-            params.append(since)
-        rows = conn.execute(
-            f"""
-            SELECT g.game_id, g.detail_status, s.stats_json
-            FROM my_games g
-            JOIN my_game_stats s ON s.game_id = g.game_id
-            WHERE {" AND ".join(conditions)}
-            """,
-            params,
-        ).fetchall()
-
+    game_filter = _withoutUnranked(game_filter)
+    games = game_repo.listStatValues(conn, game_filter, COUNT_VIEWS[view])
     counts: dict[int, int] = defaultdict(int)
-    participant_games = [
-        row["game_id"] for row in rows if row["detail_status"] == repo.DETAIL_COMPLETE
-    ]
-    for row in rows:
-        stats = json.loads(row["stats_json"])
-        details = stats.get(detail_key) if isinstance(stats, dict) else None
-        for character_num, count in _countsOf(details).items():
+    for game in games:
+        for character_num, count in _countsOf(game.value).items():
             counts[character_num] += count
+    participant_games = [game.game_id for game in games if game.has_participants]
     appeared: dict[int, int] = defaultdict(int)
     if participant_games:
-        pairs = _characterPairs(conn, "enemy", exclude_bots=False)
+        characters = participant_repo.loadCharactersByGame(
+            conn, RELATION_ENEMY, game_filter, exclude_bots=False
+        )
         for game_id in participant_games:
-            for character_num in pairs.get(game_id, ()):
+            for character_num in characters.get(game_id, ()):
                 appeared[character_num] += 1
 
     total = sum(counts.values())
-    names = repo.loadCharacterNames(conn)
+    names = name_repo.loadCharacterNames(conn)
     count_rows = [
         CountRow(
             key=key,
@@ -405,7 +276,7 @@ def computeCounts(
     )
     return CountTable(
         view=view,
-        games=len(rows),
+        games=len(games),
         participant_games=len(participant_games),
         overall=overall,
         rows=count_rows,

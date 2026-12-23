@@ -22,7 +22,8 @@ from er_encounter_search.gui.history_tab import (
     NO_MATCHING_GAMES_MESSAGE,
     NO_SELECTION_MESSAGE,
 )
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, game_repo, name_repo
+from er_encounter_search.store.game_filter import GameFilter
 from fakes import FAKE_OWN_STATS
 from game_data import MY_NICKNAME, addGame, player
 
@@ -66,8 +67,10 @@ def makeApp(root: tk.Tk) -> EncounterApp:
 def addSampleGames(conn: sqlite3.Connection) -> None:
     """モード、期間、参加者の状態がそれぞれ違う試合を足す。"""
     with db.transaction(conn):
-        repo.replaceGameNames(
-            conn, {repo.KIND_CHARACTER: {10: "ビヒョン", 20: "アヤ", 30: "ヤン"}}, "/l10n/x.txt"
+        name_repo.replaceGameNames(
+            conn,
+            {name_repo.KIND_CHARACTER: {10: "ビヒョン", 20: "アヤ", 30: "ヤン"}},
+            "/l10n/x.txt",
         )
     # 3日前の Normal。参加者を取得済み
     addGame(
@@ -85,7 +88,7 @@ def addSampleGames(conn: sqlite3.Connection) -> None:
         ],
     )
     # 10日前の Rank。進行中で保留
-    addGame(conn, 2, daysAgo(10), mode=3, my_rank=5, status=repo.DETAIL_PENDING)
+    addGame(conn, 2, daysAgo(10), mode=3, my_rank=5, status=game_repo.DETAIL_PENDING)
     # 5日前の Cobalt。対象モードではないので未取得のまま
     addGame(conn, 3, daysAgo(5), mode=6, my_rank=1)
     # 100日前の Normal。参加者を取得済み(既定の「直近90日」では隠れる)
@@ -374,7 +377,7 @@ def testOpeningDeletedGameSaysSo(isolated, tk_root):
     searchAndPick(app, tk_root, "Friend1", 1)
     # 検索した後に、その試合を消した
     with db.transaction(app.conn):
-        repo.deleteMyGamesBefore(app.conn, None)
+        game_repo.deleteMyGames(app.conn, GameFilter())
 
     app.search_tab.onDetailActivate()
     tk_root.update()
@@ -404,13 +407,13 @@ def addGamesWithStats(conn: sqlite3.Connection) -> None:
     名前も成績も偽の値。
     """
     with db.transaction(conn):
-        repo.replaceGameNames(
+        name_repo.replaceGameNames(
             conn,
             {
-                repo.KIND_CHARACTER: {10: "キャラA", 20: "キャラB"},
-                repo.KIND_ITEM: {101101: "道具A"},
-                repo.KIND_MASTERY: {6: "武器A"},
-                repo.KIND_TACTICAL: {10: "戦術A"},
+                name_repo.KIND_CHARACTER: {10: "キャラA", 20: "キャラB"},
+                name_repo.KIND_ITEM: {101101: "道具A"},
+                name_repo.KIND_MASTERY: {6: "武器A"},
+                name_repo.KIND_TACTICAL: {10: "戦術A"},
             },
             "/l10n/x.txt",
         )

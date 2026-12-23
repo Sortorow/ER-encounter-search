@@ -48,7 +48,8 @@ from er_encounter_search.core.my_games_sync import (
     MyNicknameNotFoundError,
     syncMyGames,
 )
-from er_encounter_search.store import repo
+from er_encounter_search.domain import API_HISTORY_DAYS
+from er_encounter_search.store import name_repo
 from er_encounter_search.store.db import SchemaVersionError
 from er_encounter_search.store.sync_lock import SyncLockedError
 
@@ -104,7 +105,7 @@ class GameNamesOutcome:
                     "次の同期で取り直します"
                 )
             return text
-        if self.counts.get(repo.KIND_CHARACTER, 0) > 0:
+        if self.counts.get(name_repo.KIND_CHARACTER, 0) > 0:
             fallback = "保存済みの名前を使います"
         else:
             fallback = "検索では番号で表示します"
@@ -235,7 +236,7 @@ def syncAll(
 def describeMyGamesStep(full: bool) -> str:
     """手順2の見出し。"""
     if full:
-        return "自分の試合一覧を、直近90日分すべて読み直します"
+        return f"自分の試合一覧を、直近{API_HISTORY_DAYS}日分すべて読み直します"
     return "自分の試合一覧の、新しい分を取得します"
 
 

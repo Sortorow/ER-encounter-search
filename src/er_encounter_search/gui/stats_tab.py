@@ -11,7 +11,7 @@
 
 import sqlite3
 import tkinter as tk
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from tkinter import font as tkfont
@@ -39,18 +39,21 @@ from er_encounter_search.core.stats_local import (
     computeStats,
 )
 from er_encounter_search.display import formatCharacter, formatParty
+from er_encounter_search.domain import API_HISTORY_DAYS
 from er_encounter_search.gui.widgets import (
+    DEFAULT_MODE_FILTER,
     DEFAULT_PERIOD_FILTER,
-    DEFAULT_RANKED_MODE_FILTER,
     PERIOD_FILTERS,
     RANKED_MODE_FILTERS,
+    ColumnSpec,
     HeadingSorter,
     makeChoiceCombo,
     makeTree,
     setDisplayColumns,
     sinceForPeriod,
 )
-from er_encounter_search.store import repo
+from er_encounter_search.store import game_repo
+from er_encounter_search.store.game_filter import GameFilter
 
 TAB_TITLE = "成績"
 
@@ -66,13 +69,10 @@ VIEW_FILTERS = (
     ("曜日", VIEW_WEEKDAY),
 )
 DEFAULT_VIEW_FILTER = "自分のキャラ"
-# モード: Cobalt は集計しないので選べない(PLAN_STATS.md 3.2節)
-MODE_FILTERS = RANKED_MODE_FILTERS
-DEFAULT_MODE_FILTER = DEFAULT_RANKED_MODE_FILTER
 # 「5試合以上だけ」の試合数
 MIN_GAMES = 5
 
-STATS_COLUMNS = (
+STATS_COLUMNS: tuple[ColumnSpec, ...] = (
     ("label", "キャラ", "アアアアアアアアアア", "w"),
     ("games", "試合数", "9999", "e"),
     ("share", "敵にいた割合", "100%", "e"),
@@ -143,7 +143,7 @@ NO_GAMES_MESSAGE = "自分の試合のデータがありません。「同期」
 NO_MATCHING_GAMES_MESSAGE = "この条件で数える試合はありません。「モード」か「期間」を変えてください"
 NO_STATS_GAMES_MESSAGE = (
     "この条件で、自分の成績がある試合はありません。「モード」か「期間」を変えてください"
-    "(API が返す直近90日より前の試合には、成績がありません)"
+    f"(API が返す直近{API_HISTORY_DAYS}日より前の試合には、成績がありません)"
 )
 
 # 凡例(切り口ごと)
@@ -307,7 +307,7 @@ class StatsTab:
         self.mode_combo = makeChoiceCombo(
             filter_row,
             self.mode_var,
-            (label for label, _modes in MODE_FILTERS),
+            (label for label, _modes in RANKED_MODE_FILTERS),
             column=3,
             on_select=self.refresh,
         )
@@ -368,17 +368,15 @@ class StatsTab:
         view = self.selectedView()
         if view != self._shown_view:
             self._applyView(view)
-        modes = dict(MODE_FILTERS)[self.mode_var.get()]
-        since = sinceForPeriod(self.period_var.get(), self._now())
+        game_filter = GameFilter(
+            modes=dict(RANKED_MODE_FILTERS)[self.mode_var.get()],
+            since=sinceForPeriod(self.period_var.get(), self._now()),
+        )
         if view in COUNT_VIEWS:
-            self._table = computeCounts(conn, view, modes=modes, since=since)
+            self._table = computeCounts(conn, view, game_filter)
         else:
             self._table = computeStats(
-                conn,
-                view,
-                modes=modes,
-                since=since,
-                exclude_bots=self._get_config().exclude_bots,
+                conn, view, game_filter, exclude_bots=self._get_config().exclude_bots
             )
         self._render()
 
@@ -423,7 +421,7 @@ class StatsTab:
         if table is None:
             return
         view = table.view
-        rows: list[StatsRow] | list[CountRow] = table.rows
+        rows: Sequence[StatsRow | CountRow] = table.rows
         hidden = 0
         if self.min_games_var.get():
             shown = [row for row in rows if rowGames(row) >= MIN_GAMES]
@@ -494,7 +492,7 @@ class StatsTab:
 
     def _describeEmpty(self, table: StatsTable | CountTable) -> str:
         conn = self._get_conn()
-        if conn is not None and repo.countMyGames(conn) == 0:
+        if conn is not None and game_repo.countMyGames(conn) == 0:
             return NO_GAMES_MESSAGE
         return (
             NO_STATS_GAMES_MESSAGE if isinstance(table, CountTable) else NO_MATCHING_GAMES_MESSAGE

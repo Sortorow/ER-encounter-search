@@ -24,13 +24,7 @@ from er_encounter_search.core.character_match import (
 from er_encounter_search.core.normalize import normalizeNickname
 from er_encounter_search.core.search_local import (
     DEFAULT_SORT,
-    SORT_ALLY,
-    SORT_ENEMY,
-    SORT_LAST_MET,
-    SORT_NICKNAME,
-    PlayerSummary,
     listEncounterCharacters,
-    listEncounters,
     searchPlayers,
 )
 from er_encounter_search.display import (
@@ -42,8 +36,16 @@ from er_encounter_search.display import (
     formatRank,
     formatRelation,
 )
-from er_encounter_search.gui.widgets import HeadingSorter, SuggestEntry, makeTree
-from er_encounter_search.store import repo
+from er_encounter_search.gui.widgets import ColumnSpec, HeadingSorter, SuggestEntry, makeTree
+from er_encounter_search.store import name_repo, participant_repo
+from er_encounter_search.store.db import readDataVersion
+from er_encounter_search.store.participant_repo import (
+    SORT_ALLY,
+    SORT_ENEMY,
+    SORT_LAST_MET,
+    SORT_NICKNAME,
+    PlayerSummary,
+)
 
 TAB_TITLE = "プレイヤー検索"
 SEARCH_DEBOUNCE_MS = 200
@@ -53,8 +55,8 @@ SEARCH_LIMIT = 200
 NICKNAME_ENTRY_WIDTH = 24
 CHARACTER_ENTRY_WIDTH = 14
 
-# 列の名前は、検索の並べ替えの列(search_local.py の SORT_*)と同じにする
-SUMMARY_COLUMNS = (
+# 列の名前は、検索の並べ替えの列(participant_repo.py の SORT_*)と同じにする
+SUMMARY_COLUMNS: tuple[ColumnSpec, ...] = (
     (SORT_NICKNAME, "ニックネーム", "ＷＷＷＷＷＷＷＷＷＷＷＷ", "w"),
     (SORT_ALLY, "味方", "9999", "e"),
     (SORT_ENEMY, "敵", "9999", "e"),
@@ -62,7 +64,7 @@ SUMMARY_COLUMNS = (
 )
 # 初めてクリックしたときに大きい順にする列(新しい順、多い順)。ニックネームは名前の順から
 SUMMARY_FIRST_DESCENDING = (SORT_ALLY, SORT_ENEMY, SORT_LAST_MET)
-DETAIL_COLUMNS = (
+DETAIL_COLUMNS: tuple[ColumnSpec, ...] = (
     ("dtm", "日時", "2026-12-14 21:03", "w"),
     ("mode", "モード", "Normal", "w"),
     ("relation", "関係", "味方", "w"),
@@ -107,8 +109,9 @@ class SearchTab:
         self._on_open_game = on_open_game
         self._search_after_id: str | None = None
         self._summaries: list[PlayerSummary] = []
-        # キャラの欄の候補(参加者が使っていたキャラ。検索のたびに DB から作り直す)
+        # キャラの欄の候補(参加者が使っていたキャラ)と、候補を作ったときの DB の版と bot の設定
         self._characters: list[CharacterChoice] = []
+        self._characters_key: tuple[int, bool] | None = None
         self._selected_nickname: str | None = None
         self.frame = ttk.Frame(parent, padding=(8, 8, 8, 4))
         self._buildWidgets()
@@ -192,12 +195,13 @@ class SearchTab:
 
     def refresh(self) -> None:
         """検索結果とキャラクター名の案内を、DB の今の内容で表示し直す。"""
+        self._characters_key = None
         self.runSearch()
         self.refreshNamesHint()
 
     def refreshNamesHint(self) -> None:
         conn = self._get_conn()
-        missing = conn is not None and repo.countCharacterNames(conn) == 0
+        missing = conn is not None and name_repo.countCharacterNames(conn) == 0
         self.names_hint_var.set(NAMES_MISSING_MESSAGE if missing else "")
 
     def setEnabled(self, enabled: bool) -> None:
@@ -223,15 +227,26 @@ class SearchTab:
         """キャラの欄の候補(入力が空なら全部)。"""
         return [choice.label for choice in suggestCharacters(self._characters, text)]
 
+    def _refreshCharacters(self, conn: sqlite3.Connection, *, exclude_bots: bool) -> None:
+        """キャラの欄の候補を、DB の中身か bot の設定が変わったときだけ作り直す。
+
+        文字を打つたびに作り直すと、試合が増えるほど検索が遅くなるため。この画面の接続が DB を
+        書き換えた後(データの削除など)と、接続を開き直した後は、refresh が作り直させる。
+        """
+        key = (readDataVersion(conn), exclude_bots)
+        if key != self._characters_key:
+            self._characters = listEncounterCharacters(conn, exclude_bots=exclude_bots)
+            self._characters_key = key
+
     def runSearch(self) -> None:
         self._search_after_id = None
         conn = self._get_conn()
         if conn is None:
             return
         exclude_bots = self._get_config().exclude_bots
-        self._characters = listEncounterCharacters(conn, exclude_bots=exclude_bots)
+        self._refreshCharacters(conn, exclude_bots=exclude_bots)
         query = self.query_var.get()
-        if repo.countEncounters(conn) == 0:
+        if participant_repo.countEncounters(conn) == 0:
             self.result_var.set(NO_DATA_MESSAGE)
             self._showSummaries([])
             return
@@ -328,7 +343,9 @@ class SearchTab:
         if conn is None:
             return
         self._selected_nickname = nickname
-        details = listEncounters(conn, nickname, exclude_bots=self._get_config().exclude_bots)
+        details = participant_repo.listEncounters(
+            conn, nickname, exclude_bots=self._get_config().exclude_bots
+        )
         tree = self.detail_tree
         tree.delete(*tree.get_children())
         for detail in details:

@@ -17,7 +17,7 @@ from er_encounter_search.core.encounter_sync import (
     MAX_SHAPE_FAILURES,
     syncEncounters,
 )
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, game_repo, meta_repo
 from fakes import FakeErServer, loadFixture, makeClient, makeGameRow
 
 MY_NICKNAME = "MyPlayer"
@@ -48,7 +48,7 @@ def listRow(game_id: int) -> dict:
 
 def insertMyGames(conn, game_ids) -> None:
     with db.transaction(conn):
-        repo.insertMyGames(conn, [parseUserGameRow(listRow(gid)) for gid in game_ids], "T")
+        game_repo.insertMyGames(conn, [parseUserGameRow(listRow(gid)) for gid in game_ids], "T")
 
 
 def startOf(game_id: int) -> datetime:
@@ -315,7 +315,7 @@ def testSelectDetailTargets(conn):
         ],
     )
 
-    targets = repo.selectDetailTargets(conn, TARGET_MODES, DETAIL_MAX_ATTEMPTS)
+    targets = game_repo.selectDetailTargets(conn, TARGET_MODES, DETAIL_MAX_ATTEMPTS)
     target_ids = [target.game_id for target in targets]
 
     expected = set(all_ids) - cobalt_ids - {1001, 1002}
@@ -325,7 +325,7 @@ def testSelectDetailTargets(conn):
     starts = [datetime.fromisoformat(target.start_dtm) for target in targets]
     assert starts == sorted(starts)
     assert all(target.my_nickname == MY_NICKNAME for target in targets)
-    assert repo.selectDetailTargets(conn, (), DETAIL_MAX_ATTEMPTS) == []
+    assert game_repo.selectDetailTargets(conn, (), DETAIL_MAX_ATTEMPTS) == []
 
 
 def testNoTargets(conn):
@@ -361,7 +361,7 @@ def many_games(conn):
     ids = list(range(1, 9))
     rows = [makeGameRow(gid, nickname=MY_NICKNAME, teamNumber=1, gameRank=1) for gid in ids]
     with db.transaction(conn):
-        repo.insertMyGames(conn, [parseUserGameRow(row) for row in rows], "T")
+        game_repo.insertMyGames(conn, [parseUserGameRow(row) for row in rows], "T")
     return FakeErServer({}, game_details={gid: makeSmallGame(gid) for gid in ids})
 
 
@@ -371,7 +371,7 @@ def testUnreadableParticipantIsSkipped(conn):
     result = runSync(conn, server)
 
     assert (result.completed, result.failed, result.unreadable_count) == (1, 0, 1)
-    assert statusOf(conn, RANK_GAME_ID) == ("complete", repo.DETAIL_ATTEMPTS_PARTIAL)
+    assert statusOf(conn, RANK_GAME_ID) == ("complete", game_repo.DETAIL_ATTEMPTS_PARTIAL)
     assert len(encountersOf(conn, RANK_GAME_ID)) == 22
     # 同じ版のアプリでは同じ結果になるので、取り直さない(全体の同期でも)
     assert runSync(conn, server).total == 0
@@ -387,7 +387,7 @@ def testPartialGameIsRefetchedByNewParserVersion(conn, monkeypatch):
     monkeypatch.setattr(models, "PARSER_VERSION", models.PARSER_VERSION + 1)
     server.game_details.clear()
     assert runSync(conn, server).failed == 1
-    assert statusOf(conn, RANK_GAME_ID) == ("complete", repo.DETAIL_ATTEMPTS_PARTIAL)
+    assert statusOf(conn, RANK_GAME_ID) == ("complete", game_repo.DETAIL_ATTEMPTS_PARTIAL)
     assert len(encountersOf(conn, RANK_GAME_ID)) == 22
 
     monkeypatch.setattr(models, "PARSER_VERSION", models.PARSER_VERSION + 1)
@@ -472,6 +472,6 @@ def testCancelledRunRetriesWithTheNewVersionNextTime(conn, many_games):
     # 版の記録がない DB(この版より前のアプリで同期したもの)でも、あきらめた試合を取り直す
     first = runSync(conn, many_games, should_cancel=lambda: len(many_games.requests) >= 2)
     assert (first.total, first.completed) == (8, 2)
-    assert repo.getMeta(conn, repo.META_DETAIL_READ_VERSION) is None
+    assert meta_repo.getMeta(conn, meta_repo.META_DETAIL_READ_VERSION) is None
     assert runSync(conn, many_games).completed == 6
-    assert repo.getMeta(conn, repo.META_DETAIL_READ_VERSION) == str(models.PARSER_VERSION)
+    assert meta_repo.getMeta(conn, meta_repo.META_DETAIL_READ_VERSION) == str(models.PARSER_VERSION)

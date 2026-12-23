@@ -4,37 +4,42 @@ import math
 import tkinter as tk
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
+from functools import partial
 from tkinter import font as tkfont
 from tkinter import ttk
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
+
+from er_encounter_search.domain import API_HISTORY_DAYS, DEFAULT_MODES, GAME_MODES, MODE_NAMES
 
 # 列の幅に足す余白(ピクセル)
 COLUMN_PADDING = 20
 # 表の高さ(行数)。高 DPI の小さめの画面にも収まるように
 TREE_HEIGHT_ROWS = 14
 
-# 表の列: (列の名前, 見出し, 幅を決めるための見本の文字列, 寄せ)
-type ColumnSpec = tuple[str, str, str, str]
+# 表の列: (列の名前, 見出し, 幅を決めるための見本の文字列, 寄せ)。寄せは左(w)か右(e)
+type ColumnSpec = tuple[str, str, str, Literal["w", "e"]]
 # 読み取り専用の文字の欄の1行: (行のタグ, [(文字, 文字のタグ)])。行のタグでタブの位置などを決める
 type TextLine = tuple[str, list[tuple[str, tuple[str, ...]]]]
 
 # 期間の絞り込み(試合の履歴、成績、ビルドで共通): (表示, 日数。None なら全部)
-PERIOD_FILTERS: tuple[tuple[str, int | None], ...] = (
-    ("直近7日", 7),
-    ("直近30日", 30),
-    ("直近90日", 90),
-    ("すべて", None),
-)
-DEFAULT_PERIOD_FILTER = "直近90日"
 ALL_FILTER = "すべて"
-# 順位を数えるタブ(成績、ビルド)のモードの絞り込み: (表示, モードの番号の組)。
-# Cobalt は順位の意味が違うので選べない(PLAN_STATS.md 3.2節)
-RANKED_MODE_FILTERS: tuple[tuple[str, tuple[int, ...]], ...] = (
-    ("Normal と Rank", (2, 3)),
-    ("Normal", (2,)),
-    ("Rank", (3,)),
+PERIOD_FILTERS: tuple[tuple[str, int | None], ...] = (
+    *((f"直近{days}日", days) for days in (7, 30, API_HISTORY_DAYS)),
+    (ALL_FILTER, None),
 )
-DEFAULT_RANKED_MODE_FILTER = "Normal と Rank"
+DEFAULT_PERIOD_FILTER = f"直近{API_HISTORY_DAYS}日"
+DEFAULT_MODE_FILTER = " と ".join(MODE_NAMES[number] for number in DEFAULT_MODES)
+# モードの絞り込み(試合の履歴): (表示, モードの番号の組。None なら全部)
+MODE_FILTERS: tuple[tuple[str, tuple[int, ...] | None], ...] = (
+    (DEFAULT_MODE_FILTER, DEFAULT_MODES),
+    *((mode.name, (mode.number,)) for mode in GAME_MODES),
+    (ALL_FILTER, None),
+)
+# 順位を数えるタブ(成績)のモードの絞り込み。順位を数えないモードは選べない
+RANKED_MODE_FILTERS: tuple[tuple[str, tuple[int, ...]], ...] = (
+    (DEFAULT_MODE_FILTER, DEFAULT_MODES),
+    *((mode.name, (mode.number,)) for mode in GAME_MODES if mode.counts_rank),
+)
 
 # 読み取り専用の文字の欄の、呼び名の色と、呼び名のタグ
 LABEL_COLOR = "#555555"
@@ -235,7 +240,7 @@ class HeadingSorter:
         self.column: str | None = None
         self.descending = False
         for name in self._headings:
-            tree.heading(name, command=lambda name=name: self.toggle(name))
+            tree.heading(name, command=partial(self.toggle, name))
             self._fitArrow(name)
         self._updateHeadings()
 

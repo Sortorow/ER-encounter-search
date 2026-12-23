@@ -30,7 +30,7 @@ class LicenseDialog:
 
     def __init__(
         self,
-        parent: tk.Misc,
+        parent: tk.Tk | tk.Toplevel,
         *,
         entries: tuple[LicenseEntry, ...] = LICENSE_ENTRIES,
         load_text: LoadText = loadLicenseText,

@@ -9,7 +9,7 @@ from er_encounter_search import __main__ as cli
 from er_encounter_search import config as config_module
 from er_encounter_search.api.client import TransportResponse
 from er_encounter_search.app_log import LOG_FILE_NAME
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, game_repo, meta_repo, participant_repo
 from er_encounter_search.store.sync_lock import SYNC_LOCKED_MESSAGE, acquireSyncLock
 from er_encounter_search.time_util import nowDatetime
 from fakes import (
@@ -184,8 +184,8 @@ def testSyncStoresEncounters(fake_server, capsys):
 
     conn = openTestDb()
     try:
-        assert repo.countMyGames(conn) == 20
-        assert repo.countEncounters(conn) == 43
+        assert game_repo.countMyGames(conn) == 20
+        assert participant_repo.countEncounters(conn) == 43
         statuses = detailStatuses(conn)
         assert statuses[RANK_GAME_ID] == statuses[NORMAL_GAME_ID] == "complete"
     finally:
@@ -290,7 +290,7 @@ def testSyncInterruptedByCtrlCResumesNextTime(fake_server, capsys):
     conn = openTestDb()
     try:
         assert set(detailStatuses(conn).values()) == {"complete"}
-        assert repo.countEncounters(conn) == 43
+        assert participant_repo.countEncounters(conn) == 43
     finally:
         conn.close()
 
@@ -350,7 +350,7 @@ def setLastSyncDaysAgo(days: int) -> None:
     conn = openTestDb()
     try:
         with db.transaction(conn):
-            repo.setMeta(conn, repo.META_LAST_SYNC_AT, value)
+            meta_repo.setMeta(conn, meta_repo.META_LAST_SYNC_AT, value)
     finally:
         conn.close()
 
@@ -567,7 +567,7 @@ def testUpdateFillsOwnStatsOfExistingGames(fake_server, capsys):
     try:
         with db.transaction(conn):
             conn.execute("DELETE FROM my_game_stats")
-            repo.deleteMeta(conn, repo.META_LIST_READ_VERSION)
+            meta_repo.deleteMeta(conn, meta_repo.META_LIST_READ_VERSION)
     finally:
         conn.close()
     fake_server.requests.clear()

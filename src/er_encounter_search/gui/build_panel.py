@@ -23,6 +23,7 @@ from er_encounter_search.core.own_stats_view import EQUIPMENT_SLOTS, MISSING, Bu
 from er_encounter_search.display import formatCharacter, formatDtm, formatMode, formatRank
 from er_encounter_search.gui.widgets import (
     TAG_LABEL,
+    ColumnSpec,
     HeadingSorter,
     TextLine,
     makeReadOnlyText,
@@ -34,7 +35,7 @@ from er_encounter_search.gui.widgets import (
 # 装備の列の名前(位置の番号から)
 SLOT_COLUMNS = tuple((f"slot{slot}", label) for slot, label in EQUIPMENT_SLOTS)
 # 表の列。装備とコアの特性は、余った幅を分け合って広がる(stretch)
-BUILD_COLUMNS = (
+BUILD_COLUMNS: tuple[ColumnSpec, ...] = (
     ("dtm", "日時", "2026-12-14 21:03", "w"),
     ("rank", "順位", "#10", "w"),
     ("character", "キャラ", "アアアアアア", "w"),

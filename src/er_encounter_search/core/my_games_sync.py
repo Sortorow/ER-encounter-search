@@ -34,7 +34,7 @@ from er_encounter_search.api import models, own_stats
 from er_encounter_search.api.client import ErApiClient
 from er_encounter_search.api.errors import ApiResponseError
 from er_encounter_search.api.models import UserGameRow
-from er_encounter_search.store import repo
+from er_encounter_search.store import game_repo, meta_repo
 from er_encounter_search.store.db import transaction
 from er_encounter_search.time_util import nowIso
 
@@ -136,8 +136,8 @@ def _planPage(
 ) -> _PagePlan:
     """1ページの行を、保存する前の DB と比べて分ける。"""
     page_ids = {row.game_id for row in rows}
-    existing_ids = repo.findExistingGameIds(conn, page_ids)
-    current_stats_ids = repo.findGameIdsWithCurrentStats(conn, page_ids)
+    existing_ids = game_repo.findExistingGameIds(conn, page_ids)
+    current_stats_ids = game_repo.findGameIdsWithCurrentStats(conn, page_ids)
     unknown_rows = [row for row in rows if row.game_id not in existing_ids]
     kept_rows = [row for row in unknown_rows if not _isBefore(row.start_dtm, deleted_before)]
     return _PagePlan(
@@ -177,8 +177,8 @@ def syncMyGames(
         )
 
     read_version = _readVersion()
-    backfill_done = repo.getMeta(conn, repo.META_LIST_READ_VERSION) == read_version
-    deleted_before_text = repo.getMeta(conn, repo.META_DELETED_BEFORE)
+    backfill_done = meta_repo.getMeta(conn, meta_repo.META_LIST_READ_VERSION) == read_version
+    deleted_before_text = meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE)
     deleted_before = (
         datetime.fromisoformat(deleted_before_text) if deleted_before_text is not None else None
     )
@@ -213,11 +213,13 @@ def syncMyGames(
         fetched_at = now()
         with transaction(conn):
             totals.new_game_ids.extend(
-                repo.insertMyGames(conn, plan.new_rows, fetched_at=fetched_at)
+                game_repo.insertMyGames(conn, plan.new_rows, fetched_at=fetched_at)
             )
-            repo.saveMyGameStats(conn, plan.new_rows, fetched_at=fetched_at)
-            totals.stats_filled += repo.saveMyGameStats(conn, plan.fill_rows, fetched_at=fetched_at)
-            repo.recordUnknownFields(conn, page.unknown_fields)
+            game_repo.saveMyGameStats(conn, plan.new_rows, fetched_at=fetched_at)
+            totals.stats_filled += game_repo.saveMyGameStats(
+                conn, plan.fill_rows, fetched_at=fetched_at
+            )
+            meta_repo.recordUnknownFields(conn, page.unknown_fields)
 
         if on_progress is not None:
             on_progress(totals.toProgress())
@@ -234,12 +236,12 @@ def syncMyGames(
     with transaction(conn):
         if read_to_end:
             # ここに来るのは最後のページまで読み切ったときだけ
-            repo.setMeta(conn, repo.META_LIST_READ_VERSION, read_version)
-            for key in repo.LEGACY_LIST_READ_KEYS:
-                repo.deleteMeta(conn, key)
+            meta_repo.setMeta(conn, meta_repo.META_LIST_READ_VERSION, read_version)
+            for key in meta_repo.LEGACY_LIST_READ_KEYS:
+                meta_repo.deleteMeta(conn, key)
             backfill_done = True
         if full:
             # API が返す分はすべて取り直したので、削除した範囲の記録は要らない
-            repo.deleteMeta(conn, repo.META_DELETED_BEFORE)
-        repo.setMeta(conn, repo.META_LAST_SYNC_AT, now())
+            meta_repo.deleteMeta(conn, meta_repo.META_DELETED_BEFORE)
+        meta_repo.setMeta(conn, meta_repo.META_LAST_SYNC_AT, now())
     return totals.toResult(cancelled=False, backfill_done=backfill_done)

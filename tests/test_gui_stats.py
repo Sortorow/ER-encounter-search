@@ -26,7 +26,7 @@ from er_encounter_search.gui.stats_tab import (
     formatRate,
 )
 from er_encounter_search.gui.widgets import COLUMN_PADDING, HeadingSorter
-from er_encounter_search.store import db, repo
+from er_encounter_search.store import db, name_repo
 from game_data import addGame, player
 
 JST = timezone(timedelta(hours=9))
@@ -102,8 +102,10 @@ def addSampleGames(conn) -> None:
     自分の成績(偽の値)があるのは、キャラ10の #1 と #2、キャラ11の #1 の3試合(OWN_STATS)。
     """
     with db.transaction(conn):
-        repo.replaceGameNames(
-            conn, {repo.KIND_CHARACTER: {10: "ビヒョン", 11: "アヤ", 30: "ヤン"}}, "/l10n/x.txt"
+        name_repo.replaceGameNames(
+            conn,
+            {name_repo.KIND_CHARACTER: {10: "ビヒョン", 11: "アヤ", 30: "ヤン"}},
+            "/l10n/x.txt",
         )
     game_id = 0
     for my_character, ranks in ((10, (1, 2, 3, 4, 5, 6)), (11, (1, 8))):
