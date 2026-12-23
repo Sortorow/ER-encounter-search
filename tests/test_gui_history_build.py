@@ -6,6 +6,7 @@
 
 import sqlite3
 import tkinter as tk
+import tkinter.font as tkfont
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -455,7 +456,10 @@ def testOpeningGameFromSearchSwitchesToGamesView(isolated, tk_root):
 
 
 def testHistoryTabIsNotLargerThanSearchTab(isolated, tk_root):
-    # どちらの表示でも、ウィンドウが広く(高く)ならないこと。いちばん大きいのは検索のタブ
+    # どちらの表示でも、ウィンドウが広く(高く)ならないこと。いちばん大きいのは検索のタブ。
+    # 幅はフォントで変わるので、日本語版の Windows の既定に揃えて測る(GitHub Actions は英語版)
+    for font_name in ("TkDefaultFont", "TkTextFont", "TkHeadingFont"):
+        tkfont.nametofont(font_name, tk_root).configure(family="Yu Gothic UI")
     app = makeApp(tk_root)
     addSampleGames(app.conn)
     tk_root.deiconify()
