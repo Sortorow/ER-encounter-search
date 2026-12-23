@@ -8,8 +8,10 @@ samples/
 *.db-wal
 *.db-shm
 *.db.sync.lock
-# ソースから動かして、保存先を「exe と同じ場所」にしたとき(リポジトリのルート)の設定ファイル
+# ソースから動かして、保存先を「exe と同じ場所」にしたとき(リポジトリのルート)の設定ファイルとログ
 /config.json
+/config.json.broken
+/er_encounter.log*
 
 # Python
 .venv/

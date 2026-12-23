@@ -175,6 +175,9 @@ def testCharacterTypingWaitsUntilTypingPauses(app, tk_root):
     assert calls == ["ジャン"]
 
 
-def testDisableAlsoDisablesCharacterInput(app):
-    app.search_tab.disable()
-    assert str(app.search_tab.character_input.entry.cget("state")) == "disabled"
+def testSetEnabledAlsoAppliesToCharacterInput(app):
+    entry = app.search_tab.character_input.entry
+    app.search_tab.setEnabled(False)
+    assert str(entry.cget("state")) == "disabled"
+    app.search_tab.setEnabled(True)
+    assert str(entry.cget("state")) == "normal"

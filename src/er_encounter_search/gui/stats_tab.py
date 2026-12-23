@@ -139,18 +139,18 @@ OVERALL_IID = "overall"
 UNKNOWN_CHARACTER_LABEL = "不明"
 NO_AVERAGES = OwnAverages(0, None, None, None, None)
 
-NO_GAMES_MESSAGE = "自分の試合のデータがありません。[同期] を押してください"
-NO_MATCHING_GAMES_MESSAGE = "この条件で数える試合はありません。モードか期間を変えてください"
+NO_GAMES_MESSAGE = "自分の試合のデータがありません。「同期」を押してください"
+NO_MATCHING_GAMES_MESSAGE = "この条件で数える試合はありません。「モード」か「期間」を変えてください"
 NO_STATS_GAMES_MESSAGE = (
-    "この条件で、自分の成績がある試合はありません。モードか期間を変えてください"
+    "この条件で、自分の成績がある試合はありません。「モード」か「期間」を変えてください"
     "(API が返す直近90日より前の試合には、成績がありません)"
 )
 
 # 凡例(切り口ごと)
-_RANK_LEGEND_TITLE = "凡例(平均順位、1位率、3位以内率は、自分のチームの順位)"
+_RANK_LEGEND_TITLE = "凡例(「平均順位」「1位率」「3位以内率」は、自分のチームの順位)"
 _OVERALL_LEGEND = "  全体: 対象の試合すべて。各行と比べる基準です"
 _MIXED_MODES_LEGEND = (
-    "  Normal には7チームの試合があるので、Normal と Rank を混ぜた平均順位は少しずれます"
+    "  Normal には7チームの試合があるので、Normal と Rank を混ぜた「平均順位」は少しずれます"
 )
 _APPEARED_LEGEND = (
     "  敵にいた試合: そのキャラが敵にいた試合の数(参加者を取得済みの試合で数えます。bot も含みます)"
@@ -382,11 +382,11 @@ class StatsTab:
             )
         self._render()
 
-    def disable(self) -> None:
-        """DB を開けなかったときに、操作できないようにする。"""
+    def setEnabled(self, enabled: bool) -> None:
+        """DB を開けない間は、操作できないようにする。"""
         for widget in (self.view_combo, self.mode_combo, self.period_combo):
-            widget.configure(state="disabled")
-        self.min_games_check.configure(state="disabled")
+            widget.configure(state="readonly" if enabled else "disabled")
+        self.min_games_check.configure(state="normal" if enabled else "disabled")
 
     def selectedView(self) -> str:
         return dict(VIEW_FILTERS)[self.view_var.get()]
@@ -489,7 +489,7 @@ class StatsTab:
         if text is None:
             return self._describeEmpty(table)
         if hidden:
-            text += f"。{games_label}が{MIN_GAMES}未満の {hidden} 行を隠しています"
+            text += f"。「{games_label}」が{MIN_GAMES}未満の {hidden} 行を隠しています"
         return text
 
     def _describeEmpty(self, table: StatsTable | CountTable) -> str:
@@ -513,7 +513,7 @@ class StatsTab:
         text = f"対象: 自分の順位がある試合 {games} 件(Cobalt は数えません)"
         if table.view == VIEW_MY_CHARACTER:
             with_stats = (table.overall.averages or NO_AVERAGES).games
-            text += f"。平均キルなどは、成績がある試合 {with_stats} / {games} 件で出します"
+            text += f"。「平均キル」などは、成績がある試合 {with_stats} / {games} 件で出します"
         elif table.view == VIEW_PARTY:
             known = sum(row.stats.games for row in table.rows if row.key is not None)
             text += f"。人数が分かるのは、成績がある試合 {known} 件です"
@@ -524,5 +524,5 @@ class StatsTab:
             return None
         return (
             f"対象: 自分の成績がある試合 {table.games} 件(Cobalt は数えません)。"
-            f"敵にいた試合は、そのうち参加者を取得済みの {table.participant_games} 件で数えます"
+            f"「敵にいた試合」は、そのうち参加者を取得済みの {table.participant_games} 件で数えます"
         )

@@ -72,17 +72,17 @@ DETAIL_COLUMNS = (
     ("party", "参加形態", "3人組", "w"),
 )
 
-NO_DATA_MESSAGE = "参加者のデータがありません。[同期] を押してください"
+NO_DATA_MESSAGE = "参加者のデータがありません。「同期」を押してください"
 EMPTY_QUERY_MESSAGE = (
-    "ニックネームかキャラの一部を入れてください(全角と半角などの違いは区別しません)"
+    "「ニックネーム」か「キャラ」の一部を入れてください(全角と半角などは区別しません)"
 )
-NO_CHARACTER_MESSAGE = "キャラの欄に合うキャラがいません"
+NO_CHARACTER_MESSAGE = "「キャラ」の欄に合うキャラがいません"
 NO_SELECTION_MESSAGE = "左の一覧で人を選ぶと、その人と同じだった試合を表示します"
 OPEN_GAME_HINT = (
     "右の試合をダブルクリック(または Enter)すると、「試合の履歴」で参加者全員を表示します"
 )
 NAMES_MISSING_MESSAGE = (
-    "キャラクター名をまだ取得していないので、番号で表示しています。[同期] を押すと名前を取得します"
+    "キャラクター名をまだ取得していないので、番号で表示しています。「同期」を押すと名前を取得します"
 )
 
 
@@ -200,10 +200,10 @@ class SearchTab:
         missing = conn is not None and repo.countCharacterNames(conn) == 0
         self.names_hint_var.set(NAMES_MISSING_MESSAGE if missing else "")
 
-    def disable(self) -> None:
-        """DB を開けなかったときに、入力できないようにする。"""
-        self.query_entry.configure(state="disabled")
-        self.character_input.setEnabled(False)
+    def setEnabled(self, enabled: bool) -> None:
+        """DB を開けない間は、入力できないようにする。"""
+        self.query_entry.configure(state="normal" if enabled else "disabled")
+        self.character_input.setEnabled(enabled)
 
     def cancelPending(self) -> None:
         """待っている検索を取り消す(ウィンドウを閉じる前に呼ぶ)。"""

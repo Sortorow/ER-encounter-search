@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import pytest
 
 from er_encounter_search import config as config_module
-from er_encounter_search.gui import app as app_module
 from er_encounter_search.gui.app import EncounterApp
 from er_encounter_search.gui.build_panel import NO_SELECTION_MESSAGE
 from er_encounter_search.gui.history_tab import (
@@ -506,7 +505,7 @@ def testFiltersAreDisabledWhenDbCannotBeOpened(isolated, monkeypatch, tk_root):
     def failOpen(path):
         raise sqlite3.OperationalError("unable to open database file")
 
-    monkeypatch.setattr(app_module, "openDb", failOpen)
+    monkeypatch.setattr("er_encounter_search.core.data_move.openDb", failOpen)
     app = makeApp(tk_root)
     tab = app.history_tab
     for combo in (

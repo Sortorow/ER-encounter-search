@@ -31,6 +31,9 @@ LEADING_NUMBER_PATTERN = re.compile(r"\s*([0-9]+)")
 class TacticalNamesError(Exception):
     """戦術スキルの名前を求められなかった(表の形が想定と違う、など)。"""
 
+    # メッセージをログに書いてよい(app_log.py)
+    is_log_safe = True
+
 
 def toCode(value: Any) -> int | None:
     """番号として使える整数(正の数。真偽値は除く)なら返す。"""

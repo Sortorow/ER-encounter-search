@@ -5,7 +5,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from er_encounter_search.api.client import ErApiClient, TransportResponse
 from er_encounter_search.api.rate_limiter import TokenBucket
@@ -357,3 +357,12 @@ class FakeDownloadServer:
         )
         self.responses.append(response)
         return response
+
+
+def privateTexts(server: FakeErServer, *extra: str) -> list[str]:
+    """ログに出てはいけない文字: 偽のサーバーにある全員のニックネームと userId、キーなど。"""
+    rows = [row for games in server.games_by_nickname.values() for row in games]
+    rows += [row for game in server.game_details.values() for row in game]
+    names = {str(row["nickname"]) for row in rows if row.get("nickname")}
+    user_ids = {text for uid in server.user_ids.values() for text in (uid, quote(uid, safe=""))}
+    return sorted(names | set(server.games_by_nickname) | user_ids | set(extra))

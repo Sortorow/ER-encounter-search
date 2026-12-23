@@ -19,6 +19,7 @@ API の仕様変更への備え(docs/PLAN_REFACTORING.md の R1):
   参加者の一部を読めなかった試合は、PARSER_VERSION が上がった後の同期でだけ取り直す。
 """
 
+import logging
 import sqlite3
 from collections import deque
 from collections.abc import Callable, Iterable
@@ -29,6 +30,7 @@ from er_encounter_search.api import models
 from er_encounter_search.api.client import ErApiClient
 from er_encounter_search.api.errors import ApiNotFoundError, ApiResponseError
 from er_encounter_search.api.models import GameRows, UserGameRow
+from er_encounter_search.app_log import describeError
 from er_encounter_search.core.normalize import normalizeNickname
 from er_encounter_search.store import repo
 from er_encounter_search.store.db import transaction
@@ -42,9 +44,14 @@ PENDING_FALLBACK = timedelta(hours=24)
 RELATION_ALLY = "ally"
 RELATION_ENEMY = "enemy"
 
+logger = logging.getLogger(__name__)
+
 
 class MyRowNotFoundError(Exception):
     """試合詳細に、自分の行(当時の自分のニックネームの行)がない。"""
+
+    # メッセージをログに書いてよい(app_log.py)
+    is_log_safe = True
 
 
 @dataclass(frozen=True)
@@ -197,15 +204,26 @@ def syncEncounters(
             game_rows = client.getGame(target.game_id)
             outcome = _processGame(conn, target, game_rows, now())
         except ApiNotFoundError:
+            logger.warning("試合 %d の詳細がありません(404)", target.game_id)
             _recordFailures(conn, [target])
             outcome = repo.DETAIL_FAILED
         except (ApiResponseError, MyRowNotFoundError) as error:
+            logger.warning(
+                "試合 %d の詳細を読めませんでした: %s", target.game_id, describeError(error)
+            )
             suspects.append(target)
             last_error = error
             outcome = repo.DETAIL_FAILED
             if is_probe:
                 break
         else:
+            if game_rows.skipped:
+                logger.warning(
+                    "試合 %d の参加者 %d 人を読めませんでした: %s",
+                    target.game_id,
+                    game_rows.skipped,
+                    game_rows.first_error,
+                )
             unreadable_count += game_rows.skipped
             _recordFailures(conn, suspects)
             suspects.clear()

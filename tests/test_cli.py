@@ -1,5 +1,6 @@
 """CLI のテスト。実際の API は呼ばず、本物のキーのファイルにも触れない。"""
 
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from er_encounter_search import __main__ as cli
 from er_encounter_search import config as config_module
 from er_encounter_search.api.client import TransportResponse
+from er_encounter_search.app_log import LOG_FILE_NAME
 from er_encounter_search.store import db, repo
 from er_encounter_search.store.sync_lock import SYNC_LOCKED_MESSAGE, acquireSyncLock
 from er_encounter_search.time_util import nowDatetime
@@ -18,6 +20,7 @@ from fakes import (
     loadFixture,
     loadL10nSample,
     makeClient,
+    privateTexts,
 )
 
 SECRET = "cli-secret-key-value"
@@ -589,3 +592,81 @@ def testSyncReportsUnreadableRows(fake_server, capsys):
     assert "自分の試合一覧: 新規 19 件" in output
     assert "  試合 1 件は、応答の形が想定外で読めませんでした" in output
     assert "  参加者 延べ 1 人は、応答の形が想定外で読めませんでした" in output
+
+
+# ---- 設定の不正な項目とログ(PLAN_REFACTORING.md の R2) ----
+
+
+def readLog() -> str:
+    return (config_module.getDataDir() / LOG_FILE_NAME).read_text(encoding="utf-8")
+
+
+def testInvalidItemIsReportedAndCommandContinues(fake_server, capsys):
+    config_path = config_module.getConfigPath()
+    config_path.write_text(
+        json.dumps({"my_nickname": MY_NICKNAME, "target_modes": "all"}), encoding="utf-8"
+    )
+    assert cli.main(["update"]) == cli.EXIT_OK
+    assert "注意: 設定ファイルの target_modes は、整数の配列に" in capsys.readouterr().err
+
+
+def testConfigSetsEveryOption(isolated, capsys):
+    options = ["--rate-per-sec", "0.5", "--exclude-bots", "off", "--write-log", "off"]
+    assert cli.main(["config", *options]) == cli.EXIT_OK
+    config = config_module.loadConfig(config_module.getConfigPath())
+    assert (config.rate_per_sec, config.exclude_bots, config.write_log) == (0.5, False, False)
+    for value in ("0", "abc", "nan"):
+        assert cli.main(["config", "--rate-per-sec", value]) == cli.EXIT_CONFIG_ERROR
+        assert "rate_per_sec は正の数にしてください" in capsys.readouterr().err
+    assert config_module.loadConfig(config_module.getConfigPath()).rate_per_sec == 0.5
+
+
+def testSyncIsLoggedWithoutPrivateTexts(fake_server, isolated):
+    assert cli.main(["sync"]) == cli.EXIT_OK
+    text = readLog()
+    assert "起動しました: CLI sync(ソース)" in text
+    assert "同期を終えました" in text
+    assert [
+        value for value in privateTexts(fake_server, SECRET, str(isolated)) if value in text
+    ] == []
+
+
+def testUnknownNicknameIsLoggedWithoutTheName(fake_server, capsys):
+    cli.main(["config", "--my-nickname", "SecretNickname"])
+    assert cli.main(["sync"]) == cli.EXIT_API_ERROR
+    assert "SecretNickname" in capsys.readouterr().err
+    text = readLog()
+    assert "MyNicknameNotFoundError" in text
+    assert "SecretNickname" not in text
+
+
+def testUnexpectedErrorIsLoggedAndStillRaised(fake_server, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("SecretPlayerName")
+
+    monkeypatch.setattr(cli, "syncAll", broken)
+    with pytest.raises(RuntimeError):
+        cli.main(["sync"])
+    text = readLog()
+    assert "想定外のエラーで止まりました" in text
+    assert "SecretPlayerName" not in text
+
+
+def testSearchAndConfigDoNotWriteLog(fake_server, capsys):
+    cli.main(["search", "player"])
+    cli.main(["config"])
+    assert not (config_module.getDataDir() / LOG_FILE_NAME).exists()
+
+
+def testLogCanBeTurnedOff(fake_server):
+    cli.main(["config", "--write-log", "off"])
+    assert cli.main(["update"]) == cli.EXIT_OK
+    assert not (config_module.getDataDir() / LOG_FILE_NAME).exists()
+
+
+def testNewerDbIsExplainedWithoutTraceback(fake_server, capsys):
+    conn = openTestDb()
+    conn.execute("UPDATE meta SET value = '999' WHERE key = 'schema_version'")
+    conn.close()
+    assert cli.main(["search", "player"]) == cli.EXIT_CONFIG_ERROR
+    assert "より新しいため開けません" in capsys.readouterr().err

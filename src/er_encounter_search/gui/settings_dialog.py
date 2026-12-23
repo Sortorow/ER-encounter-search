@@ -1,35 +1,34 @@
 """設定画面(A4-2)。docs/PLAN.md 3章。
 
-- 項目: 自分のニックネーム、1秒あたりのリクエスト数、対象モード、bot を検索結果から除くか、
-  APIキーの状態。
+- 項目: config.AppConfig の定義(setting_items.py)を順に見て、入力欄を作る。項目を足すときに、
+  ここを直すことはない(今までにない種類の値のときだけ、makeFormField に入力欄の作り方を足す)。
+  1秒あたりのリクエスト数は、画面からは 0.1〜1(遅くする方向)だけを受け付ける。
+- 設定ファイルに不正な項目があれば(既定値で動いている)、何を直したかを下に出す。保存すると直る。
 - API の新しい項目: このアプリが知らないキーが API の応答に増えていたら、名前と型を出す(値は
   保存していない)。なければ欄も出さない。作った人に知らせてもらうためのもの
   (docs/PLAN_REFACTORING.md の R1-5)。
 - APIキーは、見つかったかどうかと、どこから読んだかだけを出す。値は表示せず、入力欄も作らない。
-- 1秒あたりのリクエスト数は、画面からは 0.1〜1.0(遅くする方向)だけを受け付ける。確認できている
-  上限が毎秒1回のため。それより大きい値は CLI の config --rate-per-sec で設定し、画面ではその値を
-  変えなければそのまま保存できる。
-- 対象モードは Normal と Rank だけを選べる。Cobalt は、味方と敵の判定などを実データで確かめて
-  いないため(2026-12-14 ユーザー決定)。設定ファイルにほかのモードがあれば、そのまま残す。
 - データの削除(A6): 「N 日より前の試合」か「すべての試合」を、確認してから消す。設定の保存とは
   別で、[削除...] を押して確認したときに、すぐ消す(core/data_deletion.py)。
 - 保存先(docs/PLAN.md 13章「保存先を変える機能」): 設定ファイルと DB を置くフォルダ。
   [フォルダを開く] でエクスプローラーで開き、[変更...]、[exe と同じ場所]、[既定の場所] で変える。
   データの削除と同じく、設定の保存とは別で、確認したときにすぐ変える(移す処理は app.py と
   core/data_move.py)。変えた後は、入力欄を新しい保存先の設定で読み直す。
+- 今の保存先のデータを開けないとき(data_dir_error)は、保存先の欄だけを出す。別のフォルダを選ぶと、
+  そこにあるデータか、空の状態から始められる(今のデータには触らない)。変えたら閉じる。
 - [ライセンス...] で、このツールと使っているソフトウェアのライセンスを出す(gui/license_dialog.py)。
 """
 
-import math
 import os
 import sqlite3
 import tkinter as tk
 import webbrowser
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
+from typing import Protocol
 
 from er_encounter_search.config import (
     AppConfig,
@@ -54,17 +53,25 @@ from er_encounter_search.core.data_move import (
     DataMoveError,
     describeChange,
     describeMoveConfirmation,
+    describeStartNewConfirmation,
     describeUseExistingConfirmation,
     hasData,
 )
-from er_encounter_search.display import API_HISTORY_DAYS, MODE_NAMES
+from er_encounter_search.display import API_HISTORY_DAYS
 from er_encounter_search.gui.license_dialog import LicenseDialog
 from er_encounter_search.gui.window_grab import GrabWhenVisible
+from er_encounter_search.setting_items import (
+    ChoicesItem,
+    FlagItem,
+    FormValue,
+    NumberItem,
+    SettingError,
+    SettingItem,
+    TextItem,
+    iterSettings,
+)
 from er_encounter_search.store.sync_lock import SyncLockedError
 
-RATE_MIN = 0.1
-RATE_MAX = 1.0
-SELECTABLE_MODES = (2, 3)
 # 説明の文を折り返す幅(全角の文字数)
 NOTE_WIDTH_CHARS = 38
 # 削除の範囲の選択肢
@@ -83,31 +90,94 @@ FIELD_TYPE_LABELS = {
     "dict": "辞書",
     "null": "値なし",
 }
-DATA_DIR_NOTE = "設定ファイル(config.json)と DB(encounters.db)を置くフォルダです"
+DATA_DIR_NOTE = "設定ファイル(config.json)、DB(encounters.db)、ログを置くフォルダです"
+DATA_DIR_ONLY_NOTE = (
+    "別のフォルダに変えると、そこにあるデータか、空の状態から始められます\n"
+    "今の保存先のデータは、消さずに残します"
+)
+UNKNOWN_DATA_DIR_LABEL = "(分かりません)"
 
 type PreviewDeletion = Callable[[DeletionRange], DeletionSummary]
 type DeleteData = Callable[[DeletionRange], DeletionSummary]
 # (題名, 本文) を受け取り、[はい] なら True を返す
 type Confirm = Callable[[str, str], bool]
-# (新しい保存先, そこにあるデータを使うか) を受け取り、保存先を変える
+# 設定の画面の入力({項目の名前: 入力欄の値})
+type SettingsForm = dict[str, FormValue]
+# (新しい保存先, move=今のデータを移すか) を受け取り、保存先を変える
 type ChangeDataDir = Callable[..., DataDirChange]
 # 初めに開くフォルダを受け取り、選んだフォルダを返す(やめたら None)
 type ChooseDir = Callable[[Path], Path | None]
 type OpenFolder = Callable[[Path], None]
 
 
-class SettingsError(Exception):
-    """入力が不正。メッセージはそのまま画面に出す。"""
+class FormField(Protocol):
+    """設定の1項目の入力欄。"""
+
+    widget: tk.Widget
+
+    def get(self) -> FormValue: ...
+
+    def set(self, value: FormValue) -> None: ...
 
 
-@dataclass(frozen=True)
-class SettingsForm:
-    """設定画面の入力。"""
+class EntryField:
+    """文字や数を入れる欄。"""
 
-    my_nickname: str
-    rate_text: str
-    selected_modes: frozenset[int]
-    exclude_bots: bool
+    def __init__(self, parent: tk.Misc, width: int):
+        self._var = tk.StringVar(parent)
+        self.widget: tk.Widget = ttk.Entry(parent, textvariable=self._var, width=width)
+
+    def get(self) -> FormValue:
+        return self._var.get()
+
+    def set(self, value: FormValue) -> None:
+        self._var.set(str(value))
+
+
+class FlagField:
+    """1つのチェック。見出しは、チェックの右に出す。"""
+
+    def __init__(self, parent: tk.Misc, label: str):
+        self._var = tk.BooleanVar(parent)
+        self.widget: tk.Widget = ttk.Checkbutton(parent, text=label, variable=self._var)
+
+    def get(self) -> FormValue:
+        return self._var.get()
+
+    def set(self, value: FormValue) -> None:
+        self._var.set(bool(value))
+
+
+class ChoicesField:
+    """いくつか選ぶチェック。横に並べる。"""
+
+    def __init__(self, parent: tk.Misc, item: ChoicesItem):
+        self.widget: tk.Widget = ttk.Frame(parent)
+        self._vars = {number: tk.BooleanVar(parent) for number in item.choices}
+        for column, (number, var) in enumerate(self._vars.items()):
+            ttk.Checkbutton(
+                self.widget, text=item.names.get(number, str(number)), variable=var
+            ).grid(row=0, column=column, padx=(0, 12))
+
+    def get(self) -> FormValue:
+        return frozenset(number for number, var in self._vars.items() if var.get())
+
+    def set(self, value: FormValue) -> None:
+        selected = value if isinstance(value, frozenset) else frozenset[int]()
+        for number, var in self._vars.items():
+            var.set(number in selected)
+
+
+def makeFormField(parent: tk.Misc, item: SettingItem) -> FormField:
+    """項目の種類に合わせて、入力欄を作る。"""
+    match item:
+        case TextItem() | NumberItem():
+            return EntryField(parent, item.width)
+        case FlagItem():
+            return FlagField(parent, item.label)
+        case ChoicesItem():
+            return ChoicesField(parent, item)
+    raise TypeError(f"入力欄の作り方が決まっていない種類です: {type(item).__name__}")
 
 
 def chooseDirWithDialog(parent: tk.Misc, initial_dir: Path) -> Path | None:
@@ -126,11 +196,6 @@ def openFolderInExplorer(folder: Path) -> None:
         webbrowser.open(folder.as_uri())
 
 
-def formatRate(rate_per_sec: float) -> str:
-    """入力欄に出すリクエスト数(1.0 は「1」、0.5 は「0.5」)。"""
-    return f"{rate_per_sec:g}"
-
-
 def describeUnknownFields(fields: Mapping[str, str]) -> str:
     """API の新しい項目の一覧(「2 件: fooCount(整数)、barList(配列)」など)。"""
     names = [
@@ -144,48 +209,25 @@ def describeUnknownFields(fields: Mapping[str, str]) -> str:
 
 def formOf(config: AppConfig) -> SettingsForm:
     """その設定を画面に出したときの入力(保存していない変更があるかを比べるため)。"""
-    return SettingsForm(
-        my_nickname=config.my_nickname or "",
-        rate_text=formatRate(config.rate_per_sec),
-        selected_modes=frozenset(mode for mode in SELECTABLE_MODES if mode in config.target_modes),
-        exclude_bots=config.exclude_bots,
-    )
+    return {
+        name: item.toForm(getattr(config, name))
+        for name, item in iterSettings(config)
+        if item.in_form
+    }
 
 
 def applySettingsForm(base: AppConfig, form: SettingsForm) -> AppConfig:
-    """入力を確かめて、base を元にした新しい設定を返す。不正なら SettingsError。
+    """入力を確かめて、base を元にした新しい設定を返す。不正なら SettingError。
 
-    画面にない項目(api_key_file、選べないモード)は base の値を残す。
+    画面にない項目(api_key_file、選べないモード、このアプリが知らない項目)は base の値を残す。
     """
-    nickname = form.my_nickname.strip()
-    if not nickname:
-        raise SettingsError("自分のニックネームを入力してください")
-
-    try:
-        rate = float(form.rate_text.strip())
-    except ValueError:
-        raise SettingsError("1秒あたりのリクエスト数は、数値で入力してください") from None
-    if not math.isfinite(rate) or rate <= 0:
-        raise SettingsError("1秒あたりのリクエスト数は、正の数で入力してください")
-    # 設定ファイルにある値(CLI で 1 より大きくしたものを含む)は、変えなければそのまま保存できる
-    if rate != base.rate_per_sec and not (RATE_MIN <= rate <= RATE_MAX):
-        raise SettingsError(
-            f"1秒あたりのリクエスト数は、{formatRate(RATE_MIN)}〜{formatRate(RATE_MAX)} "
-            "で入力してください"
-        )
-
-    other_modes = [mode for mode in base.target_modes if mode not in SELECTABLE_MODES]
-    modes = sorted(set(form.selected_modes) & set(SELECTABLE_MODES) | set(other_modes))
-    if not modes:
-        raise SettingsError("対象モードを1つ以上選んでください")
-
-    return replace(
-        base,
-        my_nickname=nickname,
-        rate_per_sec=rate,
-        target_modes=modes,
-        exclude_bots=form.exclude_bots,
-    )
+    values = {
+        name: item.fromForm(form[name], getattr(base, name))
+        for name, item in iterSettings(base)
+        if name in form
+    }
+    # 保存すると、不正だった項目も正しい値で書き直される
+    return replace(base, **values, problems=())
 
 
 class SettingsDialog:
@@ -195,8 +237,10 @@ class SettingsDialog:
     preview_deletion と delete_data を渡すと、データの削除の欄を出す。delete_data は、
     同期中なら SyncLockedError を、DB の操作に失敗したら sqlite3.Error か OSError を送出すること。
     change_data_dir を渡すと、保存先を変えるボタンを出す。change_data_dir(新しい保存先,
-    use_existing=…) は、同期中なら SyncLockedError を、変えられなければ DataMoveError を
+    move=今のデータを移すか) は、同期中なら SyncLockedError を、変えられなければ DataMoveError を
     送出すること。
+    data_dir_error を渡すと、今の保存先のデータを開けない理由と、保存先の欄だけを出す。
+    data_dir は、今の保存先が分からなければ None。
     confirm、choose_dir、open_folder は、テストで確認やフォルダのダイアログを出さずに
     答えるためのもの。
     """
@@ -206,10 +250,11 @@ class SettingsDialog:
         parent: tk.Misc,
         *,
         config: AppConfig,
-        data_dir: Path,
+        data_dir: Path | None,
         default_data_dir: Path,
         app_dir: Path,
-        api_key_status: str,
+        api_key_status: str = "",
+        data_dir_error: str | None = None,
         unknown_fields: Mapping[str, str] | None = None,
         on_saved: Callable[[AppConfig], None],
         on_closed: Callable[[], None] | None = None,
@@ -222,6 +267,7 @@ class SettingsDialog:
     ):
         self._config = config
         self._data_dir = data_dir
+        self._data_dir_error = data_dir_error
         self._default_data_dir = default_data_dir
         self._app_dir = app_dir
         self._change_data_dir = change_data_dir
@@ -248,28 +294,30 @@ class SettingsDialog:
         window.geometry(f"+{parent.winfo_rootx() + 60}+{parent.winfo_rooty() + 60}")
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.bind("<Escape>", lambda _event: self.close())
-        window.bind("<Return>", lambda _event: self.save())
+        if data_dir_error is None:
+            window.bind("<Return>", lambda _event: self.save())
 
-        self.nickname_var = tk.StringVar(value=config.my_nickname or "")
-        self.rate_var = tk.StringVar(value=formatRate(config.rate_per_sec))
-        self.mode_vars = {
-            mode: tk.BooleanVar(value=mode in config.target_modes) for mode in SELECTABLE_MODES
-        }
-        self.exclude_bots_var = tk.BooleanVar(value=config.exclude_bots)
-        self.error_var = tk.StringVar()
+        # 項目の名前ごとの入力欄
+        self.fields: dict[str, FormField] = {}
+        # 設定ファイルに不正な項目があれば、直したことを初めから出す
+        self.error_var = tk.StringVar(value="\n".join(config.problems))
         self.deletion_mode_var = tk.StringVar(value=DELETION_OLDER)
         self.deletion_days_var = tk.StringVar(value=str(DEFAULT_OLDER_THAN_DAYS))
         self.deletion_target_var = tk.StringVar()
         self.deletion_message_var = tk.StringVar()
         self.delete_button: ttk.Button | None = None
-        self.data_dir_var = tk.StringVar(value=str(data_dir))
+        self.data_dir_var = tk.StringVar(
+            value=str(data_dir) if data_dir is not None else UNKNOWN_DATA_DIR_LABEL
+        )
         self.data_dir_message_var = tk.StringVar()
         self._buildWidgets(config, api_key_status, unknown_fields or {})
         if self.delete_button is not None:
             self.refreshDeletionPreview()
             for var in (self.deletion_mode_var, self.deletion_days_var):
                 var.trace_add("write", self._onDeletionRangeChanged)
-        self.nickname_entry.focus_set()
+        first_field = next(iter(self.fields.values()), None)
+        if first_field is not None:
+            first_field.widget.focus_set()
         self._grab = GrabWhenVisible(window)
         self._grab.start()
 
@@ -292,47 +340,33 @@ class SettingsDialog:
                 row=row, column=1, sticky="w", pady=(0, 6)
             )
 
-        label("自分のニックネーム:")
-        self.nickname_entry = ttk.Entry(frame, textvariable=self.nickname_var, width=32)
-        self.nickname_entry.grid(row=row, column=1, sticky="w", pady=2)
-        row += 1
-        note("ゲーム内の今の名前を、大文字と小文字も含めて正確に入力してください")
-        row += 1
+        if self._data_dir_error is not None:
+            self._buildDataDirOnly(frame, wrap, note_style)
+            return
 
-        label("1秒あたりのリクエスト数:")
-        ttk.Entry(frame, textvariable=self.rate_var, width=8).grid(
-            row=row, column=1, sticky="w", pady=2
-        )
-        row += 1
-        note(
-            f"{formatRate(RATE_MIN)}〜{formatRate(RATE_MAX)}。API の上限は毎秒1回です。"
-            "次の同期から使います"
-        )
-        row += 1
-
-        label("対象モード:")
-        modes_frame = ttk.Frame(frame)
-        modes_frame.grid(row=row, column=1, sticky="w", pady=2)
-        for column, mode in enumerate(SELECTABLE_MODES):
-            ttk.Checkbutton(modes_frame, text=MODE_NAMES[mode], variable=self.mode_vars[mode]).grid(
-                row=0, column=column, padx=(0, 12)
-            )
-        row += 1
-        other_modes = [mode for mode in config.target_modes if mode not in SELECTABLE_MODES]
-        # 文の途中で折り返さないように、文ごとに改行する
-        mode_note = (
-            "選んだモードの試合だけ、参加者を取得します\n外しても、取得済みの人は検索できます"
-        )
-        if other_modes:
-            names = "、".join(MODE_NAMES.get(mode, str(mode)) for mode in other_modes)
-            mode_note += f"\n設定ファイルで指定した {names} は、そのまま残します"
-        note(mode_note)
-        row += 1
-
-        ttk.Checkbutton(frame, text="検索結果から bot を除く", variable=self.exclude_bots_var).grid(
-            row=row, column=0, columnspan=2, sticky="w", pady=(2, 8)
-        )
-        row += 1
+        for name, item in iterSettings(config):
+            if not item.in_form:
+                continue
+            value = getattr(config, name)
+            field = makeFormField(frame, item)
+            field.set(item.toForm(value))
+            self.fields[name] = field
+            is_flag = isinstance(item, FlagItem)
+            if is_flag:
+                field.widget.grid(row=row, column=0, columnspan=2, sticky="w", pady=2)
+            else:
+                label(f"{item.label}:")
+                field.widget.grid(row=row, column=1, sticky="w", pady=2)
+            row += 1
+            note_text = item.noteFor(value)
+            if note_text and is_flag:
+                # チェックの文字の始まりに合わせて、字下げする
+                ttk.Label(
+                    frame, text=note_text, style=note_style, wraplength=wrap, justify="left"
+                ).grid(row=row, column=0, columnspan=2, sticky="w", padx=(20, 0), pady=(0, 6))
+            elif note_text:
+                note(note_text)
+            row += 1
 
         ttk.Separator(frame).grid(row=row, column=0, columnspan=2, sticky="ew", pady=6)
         row += 1
@@ -373,6 +407,23 @@ class SettingsDialog:
         ttk.Button(buttons, text="保存", command=self.save).grid(row=0, column=2, padx=(0, 8))
         ttk.Button(buttons, text="キャンセル", command=self.close).grid(row=0, column=3)
 
+    def _buildDataDirOnly(self, frame: ttk.Frame, wrap: int, note_style: str) -> None:
+        """今の保存先のデータを開けないときの画面。理由と、保存先の欄だけを出す。"""
+        ttk.Label(
+            frame,
+            text=f"今の保存先のデータを開けません。\n{self._data_dir_error}",
+            style="Error.TLabel",
+            wraplength=wrap,
+            justify="left",
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        ttk.Label(
+            frame, text=DATA_DIR_ONLY_NOTE, style=note_style, wraplength=wrap, justify="left"
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        row = self._buildDataDirWidgets(frame, 2, wrap, note_style)
+        ttk.Button(frame, text="閉じる", command=self.close).grid(
+            row=row, column=0, columnspan=2, sticky="e", pady=(8, 0)
+        )
+
     def _buildDataDirWidgets(self, frame: ttk.Frame, row: int, wrap: int, note_style: str) -> int:
         """保存先の欄を置く。次に使う行の番号を返す。"""
         ttk.Label(frame, text="保存先:").grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=2)
@@ -382,9 +433,12 @@ class SettingsDialog:
         row += 1
         buttons = ttk.Frame(frame)
         buttons.grid(row=row, column=1, sticky="w", pady=(2, 0))
-        ttk.Button(buttons, text="フォルダを開く", command=self.openDataDir).grid(
-            row=0, column=0, padx=(0, 6)
+        self.open_folder_button = ttk.Button(
+            buttons, text="フォルダを開く", command=self.openDataDir
         )
+        self.open_folder_button.grid(row=0, column=0, padx=(0, 6))
+        if self._data_dir is None or not self._data_dir.is_dir():
+            self.open_folder_button.configure(state="disabled")
         self.data_dir_buttons: list[ttk.Button] = []
         if self._change_data_dir is not None:
             for column, (text, command) in enumerate(
@@ -551,9 +605,8 @@ class SettingsDialog:
 
     # ---- 保存先 ----
 
-    @property
-    def data_dir(self) -> Path:
-        return self._data_dir
+    def _isCurrentDataDir(self, folder: Path) -> bool:
+        return self._data_dir is not None and isSameDir(folder, self._data_dir)
 
     def _updateDataDirButtons(self) -> None:
         """今の保存先と同じ場所のボタンは、押せなくする。"""
@@ -563,7 +616,7 @@ class SettingsDialog:
             (self.app_dir_button, self._app_dir),
             (self.default_dir_button, self._default_data_dir),
         ):
-            button.configure(state="disabled" if isSameDir(target, self._data_dir) else "normal")
+            button.configure(state="disabled" if self._isCurrentDataDir(target) else "normal")
 
     def _showDataDirMessage(self, text: str, *, error: bool = False) -> None:
         self.data_dir_message_var.set(text)
@@ -571,6 +624,8 @@ class SettingsDialog:
 
     def openDataDir(self) -> None:
         """[フォルダを開く]: 今の保存先をエクスプローラーで開く。"""
+        if self._data_dir is None:
+            return
         try:
             self._open_folder(self._data_dir)
         except OSError as error:
@@ -578,7 +633,8 @@ class SettingsDialog:
 
     def chooseDataDir(self) -> None:
         """[変更...]: フォルダを選んで、そこを保存先にする。"""
-        chosen = self._choose_dir(self._data_dir)
+        initial = self._data_dir if self._data_dir is not None else self._default_data_dir
+        chosen = self._choose_dir(initial)
         if chosen is not None:
             self.requestDataDir(chosen)
 
@@ -594,6 +650,7 @@ class SettingsDialog:
         """確認してから、保存先を new_dir に変える。
 
         new_dir に設定ファイルか DB があれば、上書きせず、そのデータを使うかを聞く。
+        今の保存先のデータを開けないときは、データを移さない。
         """
         if self._change_data_dir is None:
             return
@@ -602,31 +659,40 @@ class SettingsDialog:
                 f"フォルダは、ドライブから指定してください: {new_dir}", error=True
             )
             return
-        if isSameDir(new_dir, self._data_dir):
+        if self._isCurrentDataDir(new_dir):
             self._showDataDirMessage("今の保存先と同じフォルダです")
             return
-        unsaved = self.form() != formOf(self._config)
-        use_existing = hasData(new_dir)
-        if use_existing:
-            message = describeUseExistingConfirmation(new_dir, unsaved=unsaved)
+        move = False
+        if self._data_dir is None or self._data_dir_error is not None:
+            if hasData(new_dir):
+                message = describeUseExistingConfirmation(new_dir, unsaved=False)
+            else:
+                message = describeStartNewConfirmation(new_dir)
         else:
-            message = describeMoveConfirmation(
-                self._data_dir, new_dir, app_dir=self._app_dir, unsaved=unsaved
-            )
+            unsaved = self.form() != formOf(self._config)
+            move = not hasData(new_dir)
+            if move:
+                message = describeMoveConfirmation(
+                    self._data_dir, new_dir, app_dir=self._app_dir, unsaved=unsaved
+                )
+            else:
+                message = describeUseExistingConfirmation(new_dir, unsaved=unsaved)
         if not self._confirm(DATA_DIR_CONFIRM_TITLE, message):
             return
-        self._showDataDirMessage(
-            "保存先を変えています…" if use_existing else "データを移しています…"
-        )
+        self._showDataDirMessage("データを移しています…" if move else "保存先を変えています…")
         # DB を写す間は画面が止まるので、先に表示を描く
         self.window.update_idletasks()
         try:
-            change = self._change_data_dir(new_dir, use_existing=use_existing)
+            change = self._change_data_dir(new_dir, move=move)
         except (SyncLockedError, DataMoveError) as error:
             self._showDataDirMessage(str(error), error=True)
             return
         except (sqlite3.Error, OSError) as error:
             self._showDataDirMessage(f"保存先を変えられませんでした: {error}", error=True)
+            return
+        if self._data_dir_error is not None:
+            # ふつうに使えるようになった。結果は、元の画面の状態の欄に出ている
+            self.close()
             return
         self._data_dir = change.new_dir
         self.data_dir_var.set(str(change.new_dir))
@@ -645,12 +711,9 @@ class SettingsDialog:
             self.error_var.set(str(error))
             return
         self._config = config
-        self.nickname_var.set(config.my_nickname or "")
-        self.rate_var.set(formatRate(config.rate_per_sec))
-        for mode, var in self.mode_vars.items():
-            var.set(mode in config.target_modes)
-        self.exclude_bots_var.set(config.exclude_bots)
-        self.error_var.set("")
+        for name, value in formOf(config).items():
+            self.fields[name].set(value)
+        self.error_var.set("\n".join(config.problems))
 
     def openLicenses(self) -> None:
         """[ライセンス...]: ライセンスの画面を開く。もう開いていれば、前に出す。"""
@@ -666,17 +729,12 @@ class SettingsDialog:
             self._grab.start()
 
     def form(self) -> SettingsForm:
-        return SettingsForm(
-            my_nickname=self.nickname_var.get(),
-            rate_text=self.rate_var.get(),
-            selected_modes=frozenset(mode for mode, var in self.mode_vars.items() if var.get()),
-            exclude_bots=self.exclude_bots_var.get(),
-        )
+        return {name: field.get() for name, field in self.fields.items()}
 
     def save(self) -> None:
         try:
             new_config = applySettingsForm(self._config, self.form())
-        except SettingsError as error:
+        except SettingError as error:
             self.error_var.set(str(error))
             return
         try:

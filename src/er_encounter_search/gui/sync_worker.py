@@ -20,27 +20,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from er_encounter_search.api.client import ErApiClient
-from er_encounter_search.api.errors import ApiError
-from er_encounter_search.config import ApiKeyNotFoundError, ConfigError
 from er_encounter_search.core.game_names import DownloadSession
-from er_encounter_search.core.my_games_sync import MyNicknameNotFoundError
 from er_encounter_search.core.sync_all import (
+    EXPECTED_ERRORS,
     SyncAllResult,
     SyncEvent,
     describeSyncError,
+    logStoppedError,
     syncAll,
 )
 from er_encounter_search.store.db import openDb
-from er_encounter_search.store.sync_lock import SyncLock, SyncLockedError, acquireSyncLock
-
-# 想定しているエラー。これ以外は、原因を調べられるように端末にトレースバックを出す
-EXPECTED_ERRORS = (
-    ApiError,
-    MyNicknameNotFoundError,
-    ConfigError,
-    ApiKeyNotFoundError,
-    SyncLockedError,
-)
+from er_encounter_search.store.sync_lock import SyncLock, acquireSyncLock
 
 
 @dataclass(frozen=True)
@@ -144,8 +134,9 @@ class SyncWorker:
         try:
             final = SyncFinished(self._job(self._cancel_event.is_set, self.messages.put))
         except Exception as error:
+            logStoppedError(error)
             if not isinstance(error, EXPECTED_ERRORS) and sys.stderr is not None:
-                # pythonw で起動したときは sys.stderr が None なので出さない
+                # 想定外のエラーは、端末にもトレースバックを出す(exe では sys.stderr が None)
                 traceback.print_exc()
             final = SyncFailed(describeSyncError(error))
         finally:

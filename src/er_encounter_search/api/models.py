@@ -54,19 +54,24 @@ class GameRows:
     unknown_fields: dict[str, str] = field(default_factory=dict)
 
 
+def _describeType(value: Any) -> str:
+    """読めなかった値の説明。値そのものは入れない(エラーの文は、画面にもログにも出すため)。"""
+    return "値なし" if value is None else type(value).__name__
+
+
 def normalizeStartDtm(value: Any) -> str:
     """API の startDtm を、オフセット付きの ISO 8601(秒まで)に正規化する。
 
     UTC には変換せず、API が返したオフセットを残す。オフセットがない値はエラーにする。
     """
     if not isinstance(value, str):
-        raise ApiResponseError(f"startDtm が文字列ではありません: {type(value).__name__}")
+        raise ApiResponseError(f"startDtm が文字列ではありません: {_describeType(value)}")
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError as error:
-        raise ApiResponseError(f"startDtm を解釈できません: {value!r}") from error
+    except ValueError:
+        raise ApiResponseError(f"startDtm を日時として読めません({len(value)} 文字)") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ApiResponseError(f"startDtm にオフセットがありません: {value!r}")
+        raise ApiResponseError("startDtm にオフセットがありません")
     return parsed.replace(microsecond=0).isoformat()
 
 
@@ -74,7 +79,7 @@ def _requireInt(raw: dict[str, Any], key: str) -> int:
     value = raw.get(key)
     # bool は int の派生クラスなので明示的に除外する
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ApiResponseError(f"{key} が整数ではありません: {value!r}")
+        raise ApiResponseError(f"{key} が整数ではありません: {_describeType(value)}")
     return value
 
 
@@ -83,7 +88,7 @@ def _optionalInt(raw: dict[str, Any], key: str) -> int | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ApiResponseError(f"{key} が整数ではありません: {value!r}")
+        raise ApiResponseError(f"{key} が整数ではありません: {_describeType(value)}")
     return value
 
 

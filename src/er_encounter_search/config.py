@@ -1,5 +1,12 @@
 """保存先、設定ファイル、APIキーの読み込み。
 
+設定ファイル(config.json。docs/PLAN.md 2.3節):
+- 項目は AppConfig に定義する(setting_items.py)。項目を足すときに直すのは、そこだけ。
+- 不正な項目は、その項目だけ既定値にする。JSON として読めなければ、全部を既定値にする。どちらも
+  AppConfig.problems に、何を直したかを入れて返す(呼び出す側が、利用者に知らせる)。
+- 知らない項目(新しい版のアプリが書いたもの)は、そのまま残して保存する。
+- JSON として読めないファイルに保存するときは、元のファイルを config.json.broken に変えて残す。
+
 保存先(docs/PLAN.md 13章「保存先を変える機能」):
 - 設定ファイル(config.json)と DB(encounters.db)は、保存先のフォルダに置く。
 - 既定の保存先は %APPDATA%/er_encounter_search。設定の画面で変えたときだけ、既定の保存先に
@@ -18,25 +25,46 @@ import json
 import os
 import sys
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from er_encounter_search.display import MODE_NAMES
+from er_encounter_search.setting_items import (
+    ChoicesItem,
+    FlagItem,
+    NumberItem,
+    SettingError,
+    TextItem,
+    iterSettings,
+    settingField,
+)
 
 APP_DIR_NAME = "er_encounter_search"
 CONFIG_FILE_NAME = "config.json"
+# JSON として読めなかった設定ファイルを、残しておくときの名前
+BROKEN_CONFIG_FILE_NAME = CONFIG_FILE_NAME + ".broken"
 DB_FILE_NAME = "encounters.db"
 # 既定の保存先に置く、今の保存先の記録
 LOCATION_FILE_NAME = "location.json"
 LOCATION_KEY = "data_dir"
 ENV_API_KEY = "ER_API_KEY"
 DEFAULT_API_KEY_RELATIVE_PATH = Path("data") / "private" / "my_x_api_key.txt"
-DEFAULT_RATE_PER_SEC = 1.0
-DEFAULT_TARGET_MODES = (2, 3)
-# 方式A の検索結果から bot を除くか(PLAN.md 2.1節。実データで判定できると分かったので既定は ON)
-DEFAULT_EXCLUDE_BOTS = True
+# 画面で選べる対象モード。Cobalt は、味方と敵の判定などを実データで確かめていないため、選べない
+# (2026-12-14 ユーザー決定)
+SELECTABLE_MODES = (2, 3)
+# 以前の設定の項目。知らない項目と違い、保存するときに残さない
+RETIRED_KEYS = frozenset({"db_path"})
+BROKEN_CONFIG_PROBLEM = (
+    f"設定ファイル({CONFIG_FILE_NAME})を JSON として読めないので、既定の設定を使っています"
+    f"(設定を保存すると、元のファイルは {BROKEN_CONFIG_FILE_NAME} に名前を変えて残します)"
+)
 
 
 class ConfigError(Exception):
-    """設定ファイルの内容が不正。"""
+    """設定ファイルか保存先の記録を使えない(読めない、使えなくなった項目がある、など)。
+
+    文にフォルダのパスが入るので、ログには書かない(app_log.py)。
+    """
 
 
 class DataDirMissingError(ConfigError):
@@ -56,13 +84,81 @@ class ApiKeyNotFoundError(Exception):
 
 @dataclass
 class AppConfig:
-    """config.json の内容。"""
+    """config.json の内容。
 
-    my_nickname: str | None = None
-    rate_per_sec: float = DEFAULT_RATE_PER_SEC
-    target_modes: list[int] = field(default_factory=lambda: list(DEFAULT_TARGET_MODES))
-    api_key_file: str | None = None
-    exclude_bots: bool = DEFAULT_EXCLUDE_BOTS
+    項目を足すときは、ここに settingField() で1つ書く。設定ファイルの読み書き、設定の画面、CLI の
+    config コマンドは、この定義を順に見て動く。
+    """
+
+    my_nickname: str | None = settingField(
+        None,
+        TextItem(
+            label="自分のニックネーム",
+            note="ゲーム内の今の名前を、大文字と小文字も含めて正確に入力してください",
+            required_message="「自分のニックネーム」を入力してください",
+            cli_help="自分の現在のニックネーム",
+            is_private=True,
+        ),
+    )
+    rate_per_sec: float = settingField(
+        1.0,
+        NumberItem(
+            label="1秒あたりのリクエスト数",
+            note="0.1〜1。API の上限は毎秒1回です。次の同期から使います",
+            # 画面からは遅くする方向だけ。確認できている上限が毎秒1回のため
+            form_min=0.1,
+            form_max=1.0,
+            cli_help="毎秒のリクエスト数(既定 1)",
+        ),
+    )
+    target_modes: list[int] = settingField(
+        [2, 3],
+        ChoicesItem(
+            label="対象モード",
+            # 文の途中で折り返さないように、文ごとに改行する
+            note=(
+                "選んだモードの試合だけ、参加者を取得します\n外しても、取得済みの人は検索できます"
+            ),
+            choices=SELECTABLE_MODES,
+            names=MODE_NAMES,
+        ),
+    )
+    api_key_file: str | None = settingField(
+        None, TextItem(label="APIキーのファイル", in_form=False, is_private=True)
+    )
+    # 方式A の検索結果から bot を除くか(PLAN.md 2.1節。実データで判定できると分かったので既定は ON)
+    exclude_bots: bool = settingField(
+        True,
+        FlagItem(label="検索結果から bot を除く", cli_help="検索結果から bot を除くか(既定 on)"),
+    )
+    write_log: bool = settingField(
+        True,
+        FlagItem(
+            label="ログを残す",
+            note=(
+                "不具合の原因を調べるための記録です(「保存先」の er_encounter.log)\n"
+                "APIキー、ニックネーム、API の応答の中身は書きません"
+            ),
+            cli_help="不具合を調べるためのログを残すか(既定 on)",
+        ),
+    )
+    # このアプリが知らない項目。保存するときに、そのまま書き戻す
+    extras: dict[str, object] = field(default_factory=dict)
+    # 読み込んだときに直したこと。1つが1文。値そのものは入れない
+    problems: tuple[str, ...] = field(default=(), compare=False)
+
+
+def describeForLog(config: AppConfig) -> str:
+    """設定の一覧を、ログに書く文にする。名前やパスは、設定してあるかどうかだけにする。"""
+    parts = []
+    for name, item in iterSettings(config):
+        value = getattr(config, name)
+        if item.is_private:
+            text = "(未設定)" if value is None else "(設定済み)"
+        else:
+            text = item.describe(value)
+        parts.append(f"{name}={text}")
+    return "、".join(parts)
 
 
 @dataclass(frozen=True)
@@ -149,45 +245,34 @@ def getDbPath(data_dir: Path | None = None) -> Path:
     return (data_dir if data_dir is not None else getDataDir()) / DB_FILE_NAME
 
 
+def _readConfigObject(path: Path) -> dict[str, object] | None:
+    """設定ファイルの中身。JSON のオブジェクトとして読めなければ None。
+
+    ファイルを開けなければ OSError(壊れているのとは違うので、分けて扱う)。
+    """
+    content = path.read_bytes()
+    try:
+        raw = json.loads(content.decode("utf-8-sig"))
+    except ValueError:
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
 def loadConfig(path: Path) -> AppConfig:
-    """設定ファイルを読む。ファイルがなければ既定値を返す。"""
+    """設定ファイルを読む。ファイルがなければ既定値を返す。
+
+    不正な項目は既定値にして、problems で知らせる(モジュールの説明を参照)。
+    ファイルを開けないときと、使えなくなった db_path に値があるときは ConfigError。
+    """
     if not path.exists():
         return AppConfig()
     try:
-        raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as error:
-        raise ConfigError(f"設定ファイルを読めません: {path}") from error
-    if not isinstance(raw, dict):
-        raise ConfigError(f"設定ファイルの形式が不正です: {path}")
-
-    config = AppConfig()
-    my_nickname = raw.get("my_nickname")
-    if my_nickname is not None:
-        if not isinstance(my_nickname, str):
-            raise ConfigError("my_nickname は文字列にしてください")
-        config.my_nickname = my_nickname.strip() or None
-
-    rate = raw.get("rate_per_sec", DEFAULT_RATE_PER_SEC)
-    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate <= 0:
-        raise ConfigError("rate_per_sec は正の数にしてください")
-    config.rate_per_sec = float(rate)
-
-    modes = raw.get("target_modes", list(DEFAULT_TARGET_MODES))
-    if not isinstance(modes, list) or not all(
-        isinstance(mode, int) and not isinstance(mode, bool) for mode in modes
-    ):
-        raise ConfigError("target_modes は整数の配列にしてください")
-    config.target_modes = modes
-
-    exclude_bots = raw.get("exclude_bots", DEFAULT_EXCLUDE_BOTS)
-    if not isinstance(exclude_bots, bool):
-        raise ConfigError("exclude_bots は true か false にしてください")
-    config.exclude_bots = exclude_bots
-
-    api_key_file = raw.get("api_key_file")
-    if api_key_file is not None and not isinstance(api_key_file, str):
-        raise ConfigError("api_key_file は文字列にしてください")
-    config.api_key_file = api_key_file or None
+        raw = _readConfigObject(path)
+    except OSError as error:
+        # 既定値で始めると、読めるようになったときに、正しい設定を上書きしてしまう
+        raise ConfigError(f"設定ファイルを開けません: {path}({error.strerror or error})") from error
+    if raw is None:
+        return AppConfig(problems=(BROKEN_CONFIG_PROBLEM,))
 
     # db_path(DB だけを別の場所に置く、以前の設定)はなくした。値があれば、黙って別の DB で
     # 始めないように止める(古い設定ファイルの "db_path": null は、そのまま読む)
@@ -196,6 +281,23 @@ def loadConfig(path: Path) -> AppConfig:
             f"設定ファイルの db_path は使えなくなりました。DB({raw['db_path']})を保存先のフォルダ"
             f"({path.parent})に移し、設定ファイル({path})から db_path の行を消してください"
         )
+
+    config = AppConfig()
+    problems: list[str] = []
+    known_names = set(RETIRED_KEYS)
+    for name, item in iterSettings(config):
+        known_names.add(name)
+        if name not in raw:
+            continue
+        try:
+            setattr(config, name, item.read(raw[name]))
+        except SettingError as error:
+            default = item.describe(getattr(config, name))
+            problems.append(
+                f"設定ファイルの {name} は、{error}。今は既定値の {default} を使っています"
+            )
+    config.extras = {key: value for key, value in raw.items() if key not in known_names}
+    config.problems = tuple(problems)
     return config
 
 
@@ -208,8 +310,15 @@ def _writeJsonAtomically(path: Path, value: object) -> None:
 
 
 def saveConfig(config: AppConfig, path: Path) -> None:
-    """設定ファイルを書く(一時ファイルに書いてから置き換える)。"""
-    _writeJsonAtomically(path, asdict(config))
+    """設定ファイルを書く(一時ファイルに書いてから置き換える)。知らない項目も書き戻す。
+
+    今あるファイルを JSON として読めなければ、名前を変えて残してから書く(手で書いた内容を
+    失わないように)。
+    """
+    if path.exists() and _readConfigObject(path) is None:
+        path.replace(path.with_name(BROKEN_CONFIG_FILE_NAME))
+    values = {name: getattr(config, name) for name, _item in iterSettings(config)}
+    _writeJsonAtomically(path, {**values, **config.extras})
 
 
 def _readKeyFile(path: Path) -> str | None:

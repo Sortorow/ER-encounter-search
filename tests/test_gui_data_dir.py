@@ -166,7 +166,7 @@ def testMovingDataToAnotherFolder(isolated, tk_root):
     assert str(dialog.default_dir_button["state"]) == "normal"
 
     # 保存すると、新しい保存先の設定ファイルに書く
-    dialog.nickname_var.set("偽の名前2")
+    dialog.fields["my_nickname"].set("偽の名前2")
     dialog.save()
     assert loadConfig(new_dir / "config.json").my_nickname == "偽の名前2"
     assert fileNames(default) == ["location.json"]
@@ -225,8 +225,8 @@ def testFolderWithDataIsUsedNotOverwritten(isolated, tk_root):
     assert app.data_dir == other
     assert gameCount(app) == 1
     # 入力欄は、そのフォルダの設定で読み直す
-    assert dialog.nickname_var.get() == "別の偽の名前"
-    assert dialog.exclude_bots_var.get() is False
+    assert dialog.fields["my_nickname"].get() == "別の偽の名前"
+    assert dialog.fields["exclude_bots"].get() is False
     assert dialog.data_dir_message_var.get() == (
         "保存先を変えました。そのフォルダにあったデータを使います"
     )
@@ -261,10 +261,10 @@ def testUnsavedChangesAreMentionedAndReverted(isolated, tk_root):
     app = makeApp(tk_root, answers)
     dialog = openSettings(app)
 
-    dialog.nickname_var.set("まだ保存していない名前")
+    dialog.fields["my_nickname"].set("まだ保存していない名前")
     dialog.chooseDataDir()
     assert "まだ保存していない変更は、元に戻ります" in answers.questions[-1][1]
-    assert dialog.nickname_var.get() == FAKE_NICKNAME
+    assert dialog.fields["my_nickname"].get() == FAKE_NICKNAME
 
 
 def testChangeIsRefusedWhileAnotherProcessSyncs(isolated, tk_root):
@@ -307,7 +307,204 @@ def testMissingDataDirAtStartupCanBeLeftAlone(isolated, tk_root):
     app = makeApp(tk_root, Answers(confirm=False))
     assert app.conn is None
     assert app.status_var.get().startswith("起動できませんでした: 保存先のフォルダが見つかりません")
-    assert str(app.settings_button["state"]) == "disabled"
+    # [設定] で別の保存先に変えられる(下のテスト)
+    assert str(app.settings_button["state"]) == "normal"
+    assert str(app.sync_button["state"]) == "disabled"
     # 記録は残す(ドライブをつないで起動し直せば使える)
     assert getLocationPath().exists()
     assert not gone.exists()
+
+
+# ---- 開けない保存先(PLAN_REFACTORING.md の R2-2) ----
+
+
+def makeNewerDb(folder: Path) -> None:
+    """このアプリより新しい版の DB(開けない)を作る。"""
+    folder.mkdir(parents=True, exist_ok=True)
+    conn = db.openDb(folder / "encounters.db")
+    conn.execute("UPDATE meta SET value = '999' WHERE key = 'schema_version'")
+    conn.close()
+
+
+def testFolderWithUnopenableDbIsRefusedAndTheCurrentOneIsKept(isolated, tk_root):
+    # 前は、保存先の記録を先に書き換えていたので、起動し直しても使えなくなった
+    addFakeData(games=3)
+    newer = isolated / "newer"
+    makeNewerDb(newer)
+    app = makeApp(tk_root, Answers(chosen=newer))
+    dialog = openSettings(app)
+
+    dialog.chooseDataDir()
+    message = dialog.data_dir_message_var.get()
+    assert message.startswith("そのフォルダのデータを開けないので、保存先は変えていません: DB の")
+    assert not getLocationPath().exists()
+    # 今の保存先のまま使える
+    assert app.data_dir == getDefaultDataDir()
+    assert gameCount(app) == 3
+    assert dialog.data_dir_var.get() == str(getDefaultDataDir())
+    assert str(app.sync_button["state"]) == "normal"
+
+
+def testFileThatIsNotADbIsRefusedAndNotLocked(isolated, tk_root):
+    addFakeData(games=1)
+    other = isolated / "other"
+    other.mkdir()
+    (other / "encounters.db").write_bytes(b"this is not a database file" * 100)
+    app = makeApp(tk_root, Answers(chosen=other))
+    dialog = openSettings(app)
+    dialog.chooseDataDir()
+    assert "開けないので、保存先は変えていません" in dialog.data_dir_message_var.get()
+    # 失敗した接続が残っていると、Windows では消せない
+    (other / "encounters.db").unlink()
+    assert gameCount(app) == 1
+
+
+def testFailedMoveLeavesNothingInTheNewFolder(isolated, tk_root, monkeypatch):
+    addFakeData(games=2)
+    new_dir = isolated / "chosen"
+    app = makeApp(tk_root, Answers(chosen=new_dir))
+    dialog = openSettings(app)
+
+    def failSave(_data_dir):
+        raise PermissionError(13, "アクセスが拒否されました")
+
+    monkeypatch.setattr("er_encounter_search.core.data_move.saveDataDir", failSave)
+    dialog.chooseDataDir()
+    assert "保存先を記録できませんでした" in dialog.data_dir_message_var.get()
+    assert fileNames(new_dir) == []
+    assert app.data_dir == getDefaultDataDir()
+    assert gameCount(app) == 2
+
+
+def testUnopenableCurrentDataCanBeLeftForANewFolder(isolated, tk_root):
+    makeNewerDb(getDefaultDataDir())
+    new_dir = isolated / "chosen"
+    answers = Answers(chosen=new_dir)
+    app = makeApp(tk_root, answers)
+    assert app.status_var.get().startswith("起動できませんでした: DB のスキーマ(バージョン 999)")
+    assert "「設定」の「保存先」" in app.status_var.get()
+    assert str(app.sync_button["state"]) == "disabled"
+
+    dialog = openSettings(app)
+    # 出すのは保存先だけ(設定の項目、データの削除、保存は出さない)
+    assert dialog.fields == {}
+    assert dialog.delete_button is None
+    assert dialog.data_dir_var.get() == str(getDefaultDataDir())
+    assert str(dialog.default_dir_button["state"]) == "disabled"
+
+    dialog.chooseDataDir()
+    assert "今の保存先のデータは、消さずにそのまま残します" in answers.questions[-1][1]
+    # ウィンドウを閉じ、空の状態から使えるようになる
+    assert dialog.closed and app.settings_dialog is None
+    assert app.data_dir == new_dir
+    assert gameCount(app) == 0
+    assert app.status_var.get() == f"保存先を {new_dir} に変えました。空の状態から始めます"
+    assert str(app.sync_button["state"]) == "normal"
+    assert str(app.search_tab.query_entry["state"]) == "normal"
+    assert str(app.history_tab.mode_combo["state"]) == "readonly"
+    assert str(app.stats_tab.min_games_check["state"]) == "normal"
+    # 開けなかったデータには触らない
+    assert (getDefaultDataDir() / "encounters.db").exists()
+    # ふつうの設定の画面を開ける
+    assert "my_nickname" in openSettings(app).fields
+
+
+def testMissingDataDirCanBeReplacedByAFolderWithData(isolated, tk_root):
+    addFakeData(games=2)
+    gone = isolated / "gone"
+    getLocationPath().write_text(json.dumps({"data_dir": str(gone)}), encoding="utf-8")
+    answers = Answers(confirm=False)
+    app = makeApp(tk_root, answers)
+    dialog = openSettings(app)
+    assert dialog.data_dir_var.get() == str(gone)
+    assert str(dialog.open_folder_button["state"]) == "disabled"
+
+    # やめれば、何も変えない
+    dialog.useDefaultDir()
+    assert not dialog.closed
+    assert app.conn is None
+    answers.confirm = True
+    dialog.useDefaultDir()
+    assert "上書きしません" in answers.questions[-1][1]
+    assert app.data_dir == getDefaultDataDir()
+    assert gameCount(app) == 2
+    assert not getLocationPath().exists()
+    assert not gone.exists()
+
+
+def testBrokenLocationRecordCanBeFixedFromTheSettings(isolated, tk_root):
+    getDefaultDataDir().mkdir(parents=True)
+    getLocationPath().write_text("{broken", encoding="utf-8")
+    app = makeApp(tk_root, Answers())
+    dialog = openSettings(app)
+    assert dialog.data_dir_var.get() == "(分かりません)"
+    dialog.useDefaultDir()
+    assert app.data_dir == getDefaultDataDir()
+    assert app.conn is not None
+    assert not getLocationPath().exists()
+
+
+def testRecoveryWindowStaysOpenWhenTheNewFolderAlsoFails(isolated, tk_root):
+    makeNewerDb(getDefaultDataDir())
+    newer = isolated / "newer"
+    makeNewerDb(newer)
+    app = makeApp(tk_root, Answers(chosen=newer))
+    dialog = openSettings(app)
+    dialog.chooseDataDir()
+    assert not dialog.closed
+    assert "保存先は変えていません" in dialog.data_dir_message_var.get()
+    assert app.conn is None
+    assert not getLocationPath().exists()
+
+
+# ---- ログ ----
+
+
+def testLogMovesWithTheData(isolated, tk_root):
+    addFakeData(games=1)
+    new_dir = isolated / "chosen"
+    default = getDefaultDataDir()
+    (default / "er_encounter.log.1").write_text("古いログ\n", encoding="utf-8")
+    (default / "config.json.broken").write_text("{broken", encoding="utf-8")
+    app = makeApp(tk_root, Answers(chosen=new_dir))
+    openSettings(app).chooseDataDir()
+    assert fileNames(default) == ["location.json"]
+    text = (new_dir / "er_encounter.log").read_text(encoding="utf-8")
+    # 移す前の行に続けて、新しい保存先で書く
+    assert text.index("起動しました") < text.index("保存先を変えました(データを移した)")
+    assert (new_dir / "er_encounter.log.1").read_text(encoding="utf-8") == "古いログ\n"
+    assert (new_dir / "config.json.broken").exists()
+
+
+def testFirstStartIsLoggedBeforeTheDbIsMade(isolated, tk_root):
+    assert not getDefaultDataDir().exists()
+    makeApp(tk_root, Answers())
+    text = (getDefaultDataDir() / "er_encounter.log").read_text(encoding="utf-8")
+    # DB の形を新しくした記録は、更新した後の不具合を調べるのに要る
+    assert text.index("起動しました") < text.index("DB の形を版 0 から") < text.index("設定: ")
+
+
+def testNothingIsLoggedAtStartupWhenTurnedOff(isolated, tk_root):
+    makeNewerDb(getDefaultDataDir())
+    saveConfig(AppConfig(write_log=False), getConfigPath())
+    app = makeApp(tk_root, Answers())
+    assert app.conn is None
+    assert not (getDefaultDataDir() / "er_encounter.log").exists()
+
+
+def testStartupFailureIsLogged(isolated, tk_root):
+    makeNewerDb(getDefaultDataDir())
+    makeApp(tk_root, Answers())
+    text = (getDefaultDataDir() / "er_encounter.log").read_text(encoding="utf-8")
+    assert "SchemaVersionError: DB のスキーマ(バージョン 999)" in text
+    assert str(isolated) not in text
+
+
+def testMissingDataDirIsLoggedInTheDefaultFolder(isolated, tk_root):
+    getDefaultDataDir().mkdir(parents=True)
+    gone = isolated / "gone"
+    getLocationPath().write_text(json.dumps({"data_dir": str(gone)}), encoding="utf-8")
+    makeApp(tk_root, Answers(confirm=False))
+    text = (getDefaultDataDir() / "er_encounter.log").read_text(encoding="utf-8")
+    assert "DataDirMissingError" in text
+    assert "gone" not in text

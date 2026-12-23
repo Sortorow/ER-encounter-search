@@ -150,7 +150,7 @@ type NumberCell = tuple[tuple[str, tuple[str, ...]], tuple[str, tuple[str, ...]]
 EMPTY_CELL: NumberCell = (("", ()), ("", ()))
 
 GAMES_TITLE = "自分の試合"
-NO_GAMES_MESSAGE = "自分の試合のデータがありません。[同期] を押してください"
+NO_GAMES_MESSAGE = "自分の試合のデータがありません。「同期」を押してください"
 NO_MATCHING_GAMES_MESSAGE = "この条件の試合はありません。絞り込みを変えてください"
 # ビルドの表示の、表の上の説明
 BUILDS_TITLE = "自分の試合のビルド"
@@ -164,7 +164,7 @@ HISTORY_LEGEND_LINES = [
     "凡例",
     "  関係: 自分から見て、同じチームなら味方、別のチームなら敵",
     "  パーティ: その人がマッチングに入ったときのパーティの人数(分からないときは「-」)",
-    "  bot: bot の行。設定の「bot を除く」に関係なく、すべて出します",
+    "  bot: bot の行。「設定」の「検索結果から bot を除く」に関係なく、すべて出します",
 ]
 
 
@@ -391,8 +391,8 @@ class HistoryTab:
             self.refresh()
         return game_id in self._games
 
-    def disable(self) -> None:
-        """DB を開けなかったときに、操作できないようにする。"""
+    def setEnabled(self, enabled: bool) -> None:
+        """DB を開けない間は、操作できないようにする。"""
         for combo in (
             self.view_combo,
             self.character_combo,
@@ -400,7 +400,7 @@ class HistoryTab:
             self.period_combo,
             self.rank_combo,
         ):
-            combo.configure(state="disabled")
+            combo.configure(state="readonly" if enabled else "disabled")
 
     # ---- 表示と絞り込み ----
 

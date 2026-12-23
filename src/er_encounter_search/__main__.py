@@ -24,6 +24,7 @@ import requests
 from er_encounter_search.api.client import ErApiClient
 from er_encounter_search.api.errors import ApiError
 from er_encounter_search.api.rate_limiter import TokenBucket
+from er_encounter_search.app_log import logStart, startLogging
 from er_encounter_search.config import (
     ApiKeyNotFoundError,
     AppConfig,
@@ -69,6 +70,7 @@ from er_encounter_search.core.sync_all import (
     SyncStepStarted,
     describeSyncError,
     describeUnreadable,
+    logStoppedError,
     syncAll,
 )
 from er_encounter_search.display import (
@@ -82,8 +84,9 @@ from er_encounter_search.display import (
     formatRank,
     formatRelation,
 )
+from er_encounter_search.setting_items import SettingError, iterSettings
 from er_encounter_search.store import repo
-from er_encounter_search.store.db import openDb
+from er_encounter_search.store.db import SchemaVersionError, openDb
 from er_encounter_search.store.sync_lock import SyncLockedError, acquireSyncLock
 from er_encounter_search.text_table import formatTable
 from er_encounter_search.time_util import nowDatetime
@@ -111,33 +114,37 @@ def createDownloadSession() -> requests.Session:
     return requests.Session()
 
 
+def loadCliConfig() -> AppConfig:
+    """設定を読む。不正な項目を既定値にしたら、そのことを端末に出す。"""
+    config = loadConfig(getConfigPath())
+    for problem in config.problems:
+        print(f"注意: {problem}", file=sys.stderr)
+    return config
+
+
 def runConfig(args: argparse.Namespace) -> int:
     data_dir = getDataDir()
     config_path = getConfigPath(data_dir)
-    config = loadConfig(config_path)
+    config = loadCliConfig()
     changed = False
-    if args.my_nickname is not None:
-        config.my_nickname = args.my_nickname.strip() or None
-        changed = True
-    if args.rate_per_sec is not None:
-        if args.rate_per_sec <= 0:
-            print("rate_per_sec は正の数にしてください", file=sys.stderr)
+    for name, item in iterSettings(config):
+        text = getattr(args, name, None)
+        if text is None:
+            continue
+        try:
+            setattr(config, name, item.fromCli(text))
+        except SettingError as error:
+            print(f"{name} は{error}", file=sys.stderr)
             return EXIT_CONFIG_ERROR
-        config.rate_per_sec = args.rate_per_sec
-        changed = True
-    if args.exclude_bots is not None:
-        config.exclude_bots = args.exclude_bots == "on"
         changed = True
     if changed:
         saveConfig(config, config_path)
         print(f"設定を保存しました: {config_path}")
 
-    print(f"保存先      : {data_dir}(画面の [設定] で変えられます)")
+    print(f"保存先      : {data_dir}(画面の「設定」で変えられます)")
     print(f"設定ファイル: {config_path}")
-    print(f"  my_nickname : {config.my_nickname or '(未設定)'}")
-    print(f"  rate_per_sec: {config.rate_per_sec}")
-    print(f"  target_modes: {config.target_modes}")
-    print(f"  exclude_bots: {'on' if config.exclude_bots else 'off'}(検索結果から bot を除く)")
+    for name, item in iterSettings(config):
+        print(f"  {name:<12}: {item.describe(getattr(config, name))}({item.label})")
     print(f"  DB          : {getDbPath(data_dir)}")
     print(f"  APIキー     : {describeApiKeyStatus(config)}")
     return EXIT_OK
@@ -145,7 +152,7 @@ def runConfig(args: argparse.Namespace) -> int:
 
 def loadSyncConfig() -> AppConfig | None:
     """同期に必要な設定を読む。自分のニックネームが未設定なら、案内を出して None を返す。"""
-    config = loadConfig(getConfigPath())
+    config = loadCliConfig()
     if not config.my_nickname:
         print(NICKNAME_MISSING_MESSAGE, file=sys.stderr)
         return None
@@ -334,7 +341,7 @@ def runSearch(args: argparse.Namespace) -> int:
     if args.limit <= 0:
         print("--limit は1以上にしてください", file=sys.stderr)
         return EXIT_CONFIG_ERROR
-    config = loadConfig(getConfigPath())
+    config = loadCliConfig()
     exclude_bots = config.exclude_bots and not args.include_bots
     db_path = getDbPath()
     no_data_message = (
@@ -394,8 +401,8 @@ def runDeleteData(args: argparse.Namespace) -> int:
     except DeletionRangeError as error:
         print(error, file=sys.stderr)
         return EXIT_CONFIG_ERROR
-    # 設定ファイルが不正なら(以前の db_path が書いてあるなど)、別の DB を消さないように止める
-    loadConfig(getConfigPath())
+    # 以前の db_path が書いてあれば、別の DB を消さないように止める
+    loadCliConfig()
     db_path = getDbPath()
     if not db_path.exists():
         # 空の DB を作らない
@@ -431,29 +438,29 @@ def buildParser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     config_parser = subparsers.add_parser("config", help="設定の表示と変更")
-    config_parser.add_argument("--my-nickname", help="自分の現在のニックネーム")
-    config_parser.add_argument("--rate-per-sec", type=float, help="毎秒のリクエスト数(既定 1.0)")
-    config_parser.add_argument(
-        "--exclude-bots", choices=("on", "off"), help="検索結果から bot を除くか(既定 on)"
-    )
+    for name, item in iterSettings(AppConfig):
+        if item.cli_help is not None:
+            config_parser.add_argument(
+                "--" + name.replace("_", "-"), choices=item.cliChoices(), help=item.cli_help
+            )
     config_parser.set_defaults(handler=runConfig)
 
     sync_my_games_parser = subparsers.add_parser(
         "sync-my-games", help="自分の試合一覧の新しい分だけを取得する"
     )
-    sync_my_games_parser.set_defaults(handler=runSyncMyGames)
+    sync_my_games_parser.set_defaults(handler=runSyncMyGames, writes_log=True)
 
     update_parser = subparsers.add_parser(
         "update",
         help="最新の情報を取得する。新しい試合の参加者を保存する(方式A。削除した範囲は取り直さない)",
     )
-    update_parser.set_defaults(handler=runSync, full=False)
+    update_parser.set_defaults(handler=runSync, full=False, writes_log=True)
 
     sync_parser = subparsers.add_parser(
         "sync",
         help="同期する。直近90日分の試合を読み直し、参加者を保存する(方式A。削除した範囲も取り直す)",
     )
-    sync_parser.set_defaults(handler=runSync, full=True)
+    sync_parser.set_defaults(handler=runSync, full=True, writes_log=True)
 
     search_parser = subparsers.add_parser(
         "search",
@@ -486,7 +493,7 @@ def buildParser() -> argparse.ArgumentParser:
     )
     delete_range.add_argument("--all", action="store_true", help="すべての試合を削除する")
     delete_parser.add_argument("--yes", action="store_true", help="確認せずに削除する")
-    delete_parser.set_defaults(handler=runDeleteData)
+    delete_parser.set_defaults(handler=runDeleteData, writes_log=True)
 
     gui_parser = subparsers.add_parser("gui", help="画面を開く(方式A の検索と同期)")
     gui_parser.set_defaults(handler=runGui)
@@ -500,14 +507,39 @@ def runGui(args: argparse.Namespace) -> int:
     return gui_app.main()
 
 
+def startCliLogging(command: str) -> None:
+    """データを変えるコマンドで、画面と同じログに書き始める。"""
+    try:
+        data_dir = getDataDir()
+        config = loadConfig(getConfigPath(data_dir))
+    except ConfigError:
+        # このあとコマンドも同じエラーで止まり、端末に出す
+        return
+    if config.write_log:
+        startLogging(data_dir)
+        logStart(f"CLI {command}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = buildParser().parse_args(argv)
+    if getattr(args, "writes_log", False):
+        startCliLogging(args.command)
+    try:
+        return runCommand(args)
+    finally:
+        startLogging(None)
+
+
+def runCommand(args: argparse.Namespace) -> int:
+    """コマンドを実行し、エラーを端末に出す文と終了コードに直す。"""
     try:
         return args.handler(args)
-    except (ConfigError, ApiKeyNotFoundError) as error:
+    except (ConfigError, ApiKeyNotFoundError, SchemaVersionError) as error:
+        logStoppedError(error)
         print(describeSyncError(error), file=sys.stderr)
         return EXIT_CONFIG_ERROR
     except (MyNicknameNotFoundError, ApiError) as error:
+        logStoppedError(error)
         # 文面は GUI と共通(core/sync_all.py)
         print(describeSyncError(error), file=sys.stderr)
         return EXIT_API_ERROR
@@ -517,6 +549,10 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("中断しました。保存済みの分は残っています。もう一度実行すると続きから取得します")
         return EXIT_INTERRUPTED
+    except Exception as error:
+        # 想定外のエラー。端末には、これまでどおりトレースバックを出す
+        logStoppedError(error)
+        raise
 
 
 if __name__ == "__main__":

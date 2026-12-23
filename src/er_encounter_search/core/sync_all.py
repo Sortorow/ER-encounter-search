@@ -18,6 +18,7 @@
 - EncounterProgress、EncounterSyncResult: 手順3の進捗と結果
 """
 
+import logging
 import sqlite3
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
@@ -48,12 +49,15 @@ from er_encounter_search.core.my_games_sync import (
     syncMyGames,
 )
 from er_encounter_search.store import repo
+from er_encounter_search.store.db import SchemaVersionError
 from er_encounter_search.store.sync_lock import SyncLockedError
 
 STEP_COUNT = 3
 STEP_GAME_NAMES = 1
 STEP_MY_GAMES = 2
 STEP_ENCOUNTERS = 3
+
+logger = logging.getLogger(__name__)
 
 NICKNAME_MISSING_MESSAGE = (
     "自分のニックネームが未設定です。"
@@ -177,14 +181,17 @@ def syncAll(
             on_event(event)
 
     def finish(cancelled: bool) -> SyncAllResult:
+        logger.info("同期をキャンセルしました" if cancelled else "同期を終えました")
         return SyncAllResult(names, my_games, encounters, cancelled)
 
+    logger.info("同期を始めます: %s、対象モード %s", "全体" if full else "差分", modes)
     if should_cancel():
         return finish(True)
     emit(
         SyncStepStarted(STEP_GAME_NAMES, STEP_COUNT, "名前(キャラクター、アイテムなど)を確認します")
     )
     names = refreshGameNamesSafely(client, conn, session_factory=session_factory)
+    logger.log(logging.WARNING if names.has_warning else logging.INFO, "%s", names.describe())
     emit(names)
 
     if should_cancel():
@@ -192,6 +199,13 @@ def syncAll(
     emit(SyncStepStarted(STEP_MY_GAMES, STEP_COUNT, describeMyGamesStep(full)))
     my_games = syncMyGames(
         client, conn, my_nickname, full=full, should_cancel=should_cancel, on_progress=emit
+    )
+    logger.info(
+        "自分の試合一覧: %d ページ、新規 %d 件、成績を埋めた試合 %d 件、読めなかった試合 %d 件",
+        my_games.pages_read,
+        len(my_games.new_game_ids),
+        my_games.stats_filled,
+        my_games.unreadable_count,
     )
     emit(my_games)
 
@@ -205,6 +219,14 @@ def syncAll(
         full=full,
         should_cancel=should_cancel,
         on_progress=emit,
+    )
+    logger.info(
+        "試合詳細: 対象 %d 件、確定 %d 件、保留 %d 件、失敗 %d 件、読めなかった参加者 延べ %d 人",
+        encounters.total,
+        encounters.completed,
+        encounters.pending,
+        encounters.failed,
+        encounters.unreadable_count,
     )
     emit(encounters)
     return finish(encounters.cancelled)
@@ -232,14 +254,31 @@ def describeUnreadable(games: int, participants: int) -> str | None:
     )
 
 
+# 利用者が直せるか、時間をおけば直るエラー。これ以外は、アプリの不具合とみなす
+EXPECTED_ERRORS = (
+    ApiError,
+    MyNicknameNotFoundError,
+    ConfigError,
+    ApiKeyNotFoundError,
+    SyncLockedError,
+    SchemaVersionError,
+)
+
+
+def logStoppedError(error: BaseException) -> None:
+    """処理を止めたエラーを、種類と起きた場所が分かるようにログに書く。"""
+    if isinstance(error, EXPECTED_ERRORS):
+        logger.warning("処理を中断しました", exc_info=error)
+    else:
+        logger.error("想定外のエラーで止まりました", exc_info=error)
+
+
 def describeSyncError(error: Exception) -> str:
     """同期を止めた例外を、画面や端末に出す文に直す(CLI と GUI で同じ文面にする)。
 
     APIキーの値は、どの例外のメッセージにも入らない(client.py と config.py で出さない)。
     """
-    if isinstance(
-        error, (ConfigError, ApiKeyNotFoundError, MyNicknameNotFoundError, SyncLockedError)
-    ):
+    if isinstance(error, EXPECTED_ERRORS) and not isinstance(error, ApiError):
         return str(error)
     if isinstance(error, ApiAuthError):
         return f"認証エラー: {error}"

@@ -50,8 +50,10 @@ def describeForbidden(relative: Path) -> str | None:
         return "生の API のレスポンス(samples/)"
     if name.endswith(DB_FILE_SUFFIXES):
         return "DB のファイル(他プレイヤーのニックネームを含む)"
-    if name == "config.json":
+    if name in ("config.json", "config.json.broken"):
         return "設定ファイル"
+    if name.startswith("er_encounter.log"):
+        return "ログ"
     if name == ".env":
         return "環境変数のファイル"
     return None
@@ -117,7 +119,7 @@ def checkAppDir(app_dir: Path) -> int:
     total_mb = sum(path.stat().st_size for path in files) / 1024 / 1024
     print(f"検査に通りました: {app_dir}")
     print(f"  ファイル {len(files)} 個、合計 {total_mb:.1f}MB")
-    print("  data/private、APIキーのファイル、DB、設定ファイル、samples は含まれていません")
+    print("  data/private、APIキーのファイル、DB、設定ファイル、ログ、samples は含まれていません")
     print(f"  ライセンスの画面に出す文 {len(LICENSE_ENTRIES)} 個が入っています")
     return 0
 

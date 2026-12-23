@@ -10,12 +10,14 @@ from pathlib import Path
 import pytest
 
 from er_encounter_search.config import (
+    BROKEN_CONFIG_PROBLEM,
     DEFAULT_API_KEY_RELATIVE_PATH,
     ApiKeyNotFoundError,
     AppConfig,
     ConfigError,
     DataDirMissingError,
     describeApiKeyStatus,
+    describeForLog,
     getAppRoot,
     getConfigPath,
     getDataDir,
@@ -81,22 +83,125 @@ def testSaveAndLoadRoundTrip(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "content",
+    ("name", "value"),
     [
-        '{"rate_per_sec": 0}',
-        '{"rate_per_sec": "1"}',
-        '{"target_modes": [2, "3"]}',
-        '{"exclude_bots": "yes"}',
-        '{"exclude_bots": 1}',
-        "[]",
-        "{broken",
+        ("my_nickname", 1),
+        ("rate_per_sec", 0),
+        ("rate_per_sec", "1"),
+        ("rate_per_sec", True),
+        ("rate_per_sec", None),
+        # json は NaN と Infinity も読める。速さの上限が効かなくなるので受け付けない
+        ("rate_per_sec", float("nan")),
+        ("rate_per_sec", float("inf")),
+        ("target_modes", [2, "3"]),
+        ("target_modes", 2),
+        ("exclude_bots", "yes"),
+        ("exclude_bots", 1),
+        ("api_key_file", ["a"]),
+        ("write_log", "on"),
     ],
 )
-def testLoadConfigRejectsInvalid(tmp_path, content):
+def testInvalidItemFallsBackToItsDefaultOnly(tmp_path, name, value):
     path = tmp_path / "config.json"
-    path.write_text(content, encoding="utf-8")
-    with pytest.raises(ConfigError):
-        loadConfig(path)
+    # 不正な項目のほかは、書いてあるとおりに読む
+    others = {
+        "my_nickname": "自分の名前",
+        "rate_per_sec": 0.5,
+        "target_modes": [3],
+        "exclude_bots": False,
+        "api_key_file": "D:/keys/key.txt",
+        "write_log": False,
+    }
+    path.write_text(json.dumps({**others, name: value}), encoding="utf-8")
+    config = loadConfig(path)
+    expected = AppConfig(**{**others, name: getattr(AppConfig(), name)})
+    assert config == expected
+    assert len(config.problems) == 1
+    assert config.problems[0].startswith(f"設定ファイルの {name} は、")
+    assert "既定値の" in config.problems[0]
+    # 読んだだけでは、ファイルを変えない
+    assert name in json.loads(path.read_text(encoding="utf-8"))
+
+
+def testProblemsDoNotContainTheWrittenValue(tmp_path):
+    # ログにも書くため。名前の欄に書いたものが、文に入らないようにする
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"my_nickname": ["秘密の名前"]}), encoding="utf-8")
+    problems = loadConfig(path).problems
+    assert len(problems) == 1
+    assert "秘密の名前" not in problems[0]
+
+
+def testEveryInvalidItemIsReported(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text('{"rate_per_sec": -1, "exclude_bots": 0}', encoding="utf-8")
+    config = loadConfig(path)
+    assert config == AppConfig()
+    assert len(config.problems) == 2
+    saveConfig(config, path)
+    assert loadConfig(path).problems == ()
+
+
+@pytest.mark.parametrize("content", [b"[]", b"{broken", b"", b"\xff\xfe\x00"])
+def testBrokenFileIsKeptWhenSaving(tmp_path, content):
+    path = tmp_path / "config.json"
+    path.write_bytes(content)
+    config = loadConfig(path)
+    assert config == AppConfig()
+    assert config.problems == (BROKEN_CONFIG_PROBLEM,)
+    # 読んだだけでは、元のファイルに触らない
+    assert path.read_bytes() == content
+
+    saveConfig(AppConfig(my_nickname="自分の名前"), path)
+    assert loadConfig(path).my_nickname == "自分の名前"
+    broken = tmp_path / "config.json.broken"
+    assert broken.read_bytes() == content
+    # 正しいファイルに保存するときは、控えを作り直さない
+    saveConfig(AppConfig(my_nickname="別の名前"), path)
+    assert broken.read_bytes() == content
+
+
+def testUnopenableFileIsAnErrorAndIsNotOverwritten(tmp_path, monkeypatch):
+    # 一時的に開けないだけかもしれないので、既定値で始めて上書きしない
+    path = tmp_path / "config.json"
+    saveConfig(AppConfig(my_nickname="自分の名前"), path)
+
+    def failRead(self):
+        raise PermissionError(13, "アクセスが拒否されました")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_bytes", failRead)
+        with pytest.raises(ConfigError, match="開けません"):
+            loadConfig(path)
+        with pytest.raises(OSError):
+            saveConfig(AppConfig(), path)
+    assert loadConfig(path).my_nickname == "自分の名前"
+
+
+def testUnknownItemsSurviveSaving(tmp_path):
+    # 新しい版のアプリが書いた項目を、古い版で保存しても消さない
+    path = tmp_path / "config.json"
+    path.write_text(
+        '{"future_option": {"a": [1, 2]}, "my_nickname": "Me", "db_path": null}', encoding="utf-8"
+    )
+    config = loadConfig(path)
+    assert config.problems == ()
+    config.rate_per_sec = 0.5
+    saveConfig(config, path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["future_option"] == {"a": [1, 2]}
+    assert saved["rate_per_sec"] == 0.5
+    # なくした項目は残さない
+    assert "db_path" not in saved
+    assert "extras" not in saved and "problems" not in saved
+
+
+def testDescribeForLogHidesNameAndPath():
+    text = describeForLog(AppConfig(my_nickname="秘密の名前", api_key_file="D:/me/key.txt"))
+    assert "秘密の名前" not in text and "D:/me" not in text
+    assert "my_nickname=(設定済み)" in text
+    assert "rate_per_sec=1、target_modes=Normal、Rank" in text
+    assert "my_nickname=(未設定)" in describeForLog(AppConfig())
 
 
 def testDefaultDataDirUsesAppdata(tmp_path):

@@ -8,13 +8,12 @@ import pytest
 from er_encounter_search.config import AppConfig
 from er_encounter_search.gui.settings_dialog import (
     MAX_UNKNOWN_FIELDS_SHOWN,
-    SettingsError,
     SettingsForm,
     applySettingsForm,
     describeUnknownFields,
-    formatRate,
     formOf,
 )
+from er_encounter_search.setting_items import SettingError, formatNumber
 
 BASE = AppConfig(
     my_nickname="Old",
@@ -28,18 +27,18 @@ BASE = AppConfig(
 def form(**overrides) -> SettingsForm:
     values = {
         "my_nickname": "MyPlayer",
-        "rate_text": "1",
-        "selected_modes": frozenset({2, 3}),
+        "rate_per_sec": "1",
+        "target_modes": frozenset({2, 3}),
         "exclude_bots": True,
+        "write_log": True,
     }
-    values.update(overrides)
-    return SettingsForm(**values)
+    return {**values, **overrides}
 
 
 def testValidFormUpdatesOnlyEditableItems():
     config = applySettingsForm(
         BASE,
-        form(my_nickname="  MyPlayer ", rate_text=" 0.5 ", exclude_bots=False),
+        form(my_nickname="  MyPlayer ", rate_per_sec=" 0.5 ", exclude_bots=False),
     )
     # 前後の空白だけを取り除く(API は完全一致で、大文字と小文字を区別する)
     assert config.my_nickname == "MyPlayer"
@@ -54,71 +53,76 @@ def testValidFormUpdatesOnlyEditableItems():
 
 @pytest.mark.parametrize("nickname", ["", "   ", "　\t"])
 def testEmptyNicknameIsRejected(nickname):
-    with pytest.raises(SettingsError, match="ニックネームを入力"):
+    with pytest.raises(SettingError, match="「自分のニックネーム」を入力"):
         applySettingsForm(BASE, form(my_nickname=nickname))
 
 
 @pytest.mark.parametrize("rate_text", ["", "abc", "1,0"])
 def testRateMustBeNumber(rate_text):
-    with pytest.raises(SettingsError, match="数値で入力"):
-        applySettingsForm(BASE, form(rate_text=rate_text))
+    with pytest.raises(SettingError, match="数値で入力"):
+        applySettingsForm(BASE, form(rate_per_sec=rate_text))
 
 
 @pytest.mark.parametrize("rate_text", ["0", "-1", "nan", "inf"])
 def testRateMustBePositiveAndFinite(rate_text):
-    with pytest.raises(SettingsError, match="正の数"):
-        applySettingsForm(BASE, form(rate_text=rate_text))
+    with pytest.raises(SettingError, match="正の数"):
+        applySettingsForm(BASE, form(rate_per_sec=rate_text))
 
 
 @pytest.mark.parametrize("rate_text", ["0.05", "1.01", "10"])
 def testRateOutsideGuiRangeIsRejected(rate_text):
     # 画面からは 0.1〜1.0(遅くする方向)だけ。打ち間違いで上限を超えないように
-    with pytest.raises(SettingsError, match="0.1〜1 で入力"):
-        applySettingsForm(BASE, form(rate_text=rate_text))
+    with pytest.raises(SettingError, match="0.1〜1 で入力"):
+        applySettingsForm(BASE, form(rate_per_sec=rate_text))
 
 
 @pytest.mark.parametrize("rate_text", ["0.1", "1", "1.0"])
 def testRateBoundariesAreAccepted(rate_text):
-    assert applySettingsForm(BASE, form(rate_text=rate_text)).rate_per_sec == float(rate_text)
+    assert applySettingsForm(BASE, form(rate_per_sec=rate_text)).rate_per_sec == float(rate_text)
 
 
 def testRateAboveGuiRangeSetByCliIsKeptWhenUnchanged():
     # CLI で 2 にした値は、画面でそのまま保存できる(変えると範囲のチェックがかかる)
     base = AppConfig(my_nickname="Me", rate_per_sec=2.0)
-    assert applySettingsForm(base, form(rate_text=formatRate(2.0))).rate_per_sec == 2.0
-    with pytest.raises(SettingsError):
-        applySettingsForm(base, form(rate_text="3"))
+    assert applySettingsForm(base, form(rate_per_sec=formatNumber(2.0))).rate_per_sec == 2.0
+    with pytest.raises(SettingError):
+        applySettingsForm(base, form(rate_per_sec="3"))
 
 
 def testAtLeastOneModeIsRequired():
-    with pytest.raises(SettingsError, match="1つ以上"):
-        applySettingsForm(BASE, form(selected_modes=frozenset()))
+    with pytest.raises(SettingError, match="1つ以上"):
+        applySettingsForm(BASE, form(target_modes=frozenset()))
 
 
 def testModesAreSortedAndOtherModesInConfigAreKept():
     # 画面で選べない Cobalt(6)が設定ファイルにあれば、そのまま残す
     base = AppConfig(my_nickname="Me", target_modes=[6, 2, 3])
-    config = applySettingsForm(base, form(selected_modes=frozenset({3})))
+    config = applySettingsForm(base, form(target_modes=frozenset({3})))
     assert config.target_modes == [3, 6]
 
 
 def testUnselectableModesFromFormAreIgnored():
-    config = applySettingsForm(BASE, form(selected_modes=frozenset({2, 6})))
+    config = applySettingsForm(BASE, form(target_modes=frozenset({2, 6})))
     assert config.target_modes == [2]
 
 
 @pytest.mark.parametrize(("rate", "expected"), [(1.0, "1"), (0.5, "0.5"), (2.0, "2")])
-def testFormatRate(rate, expected):
-    assert formatRate(rate) == expected
+def testFormatNumber(rate, expected):
+    assert formatNumber(rate) == expected
 
 
 def testFormOfMatchesUnchangedDialog():
     # 画面を開いたまま何も変えなければ、保存していない変更はない
-    assert formOf(BASE) == SettingsForm(
-        my_nickname="Old", rate_text="1", selected_modes=frozenset({2, 3}), exclude_bots=True
-    )
-    assert formOf(AppConfig(target_modes=[3, 6])).selected_modes == frozenset({3})
-    assert formOf(AppConfig()).my_nickname == ""
+    assert formOf(BASE) == form(my_nickname="Old")
+    assert formOf(AppConfig(target_modes=[3, 6]))["target_modes"] == frozenset({3})
+    assert formOf(AppConfig())["my_nickname"] == ""
+
+
+def testSavingKeepsUnknownItemsAndClearsProblems():
+    base = AppConfig(my_nickname="Me", extras={"future_option": 1}, problems=("直したこと",))
+    config = applySettingsForm(base, form())
+    assert config.extras == {"future_option": 1}
+    assert config.problems == ()
 
 
 def testDescribeUnknownFieldsLimitsTheNames():

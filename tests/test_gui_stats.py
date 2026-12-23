@@ -13,7 +13,6 @@ from tkinter import ttk
 import pytest
 
 from er_encounter_search import config as config_module
-from er_encounter_search.gui import app as app_module
 from er_encounter_search.gui.app import EncounterApp
 from er_encounter_search.gui.stats_tab import (
     NO_GAMES_MESSAGE,
@@ -202,7 +201,7 @@ def testDefaultViewShowsOverallThenMostPlayedCharacters(isolated, tk_root):
     ]
     assert app.stats_tab.info_var.get() == (
         "対象: 自分の順位がある試合 8 件(Cobalt は数えません)。"
-        "平均キルなどは、成績がある試合 3 / 8 件で出します"
+        "「平均キル」などは、成績がある試合 3 / 8 件で出します"
     )
     # 並べ方の印は試合数の列(大きい順)
     assert app.stats_tab.tree.heading("games", "text") == "試合数 ▼"
@@ -328,7 +327,7 @@ def testMinGamesHidesSmallRowsButNotOverall(isolated, tk_root):
     assert app.stats_tab.min_games_var.get()
     assert [row[0] for row in tableRows(app)] == ["全体", "ビヒョン"]
     assert tableRows(app)[0][1] == "8"
-    assert app.stats_tab.info_var.get().endswith("試合数が5未満の 1 行を隠しています")
+    assert app.stats_tab.info_var.get().endswith("「試合数」が5未満の 1 行を隠しています")
 
     app.stats_tab.min_games_check.invoke()  # 外すと、隠した行が戻る
     assert [row[0] for row in tableRows(app)] == ["全体", "ビヒョン", "アヤ"]
@@ -376,7 +375,7 @@ def testStatsTabIsDisabledWhenDbCannotBeOpened(isolated, monkeypatch, tk_root):
     def failOpen(path):
         raise sqlite3.OperationalError("unable to open database file")
 
-    monkeypatch.setattr(app_module, "openDb", failOpen)
+    monkeypatch.setattr("er_encounter_search.core.data_move.openDb", failOpen)
     app = makeApp(tk_root)
     tab = app.stats_tab
     for widget in (tab.view_combo, tab.mode_combo, tab.period_combo, tab.min_games_check):
@@ -424,14 +423,14 @@ def testKilledCharactersView(isolated, tk_root):
     ]
     assert app.stats_tab.info_var.get() == (
         "対象: 自分の成績がある試合 3 件(Cobalt は数えません)。"
-        "敵にいた試合は、そのうち参加者を取得済みの 3 件で数えます"
+        "「敵にいた試合」は、そのうち参加者を取得済みの 3 件で数えます"
     )
     assert "bot を倒した分も入ります" in app.stats_tab.legend_var.get()
 
     # 「5試合以上だけ」は、敵にいた試合の数で比べる
     app.stats_tab.min_games_check.invoke()
     assert [row[0] for row in tableRows(app)] == ["全体"]
-    assert app.stats_tab.info_var.get().endswith("敵にいた試合が5未満の 2 行を隠しています")
+    assert app.stats_tab.info_var.get().endswith("「敵にいた試合」が5未満の 2 行を隠しています")
 
 
 def testKilledByCharactersView(isolated, tk_root):
@@ -452,7 +451,7 @@ def testKilledByCharactersView(isolated, tk_root):
     # 順位の切り口に戻すと、見出しと並べ方も戻る
     chooseView(app, "自分のキャラ")
     assert tree.heading("games", "text") == "試合数 ▼"
-    assert app.stats_tab.legend_var.get().startswith("凡例(平均順位")
+    assert app.stats_tab.legend_var.get().startswith("凡例(「平均順位」")
 
 
 def testCountViewWithoutStatsSaysWhy(isolated, tk_root):

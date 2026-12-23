@@ -24,6 +24,7 @@
 - 飛ばした試合は、アプリの更新で PARSER_VERSION が上がると、一覧を最後まで読み直して保存する。
 """
 
+import logging
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -39,6 +40,8 @@ from er_encounter_search.time_util import nowIso
 
 # 1行も読めないページが最初からこれだけ続いたら、API の仕様が変わったとみなして止める
 MAX_UNREADABLE_PAGES = 3
+
+logger = logging.getLogger(__name__)
 
 
 class MyNicknameNotFoundError(Exception):
@@ -195,6 +198,13 @@ def syncMyGames(
         totals.rows_read += len(page.rows)
         totals.unreadable_count += page.skipped
         first_error = first_error or page.first_error
+        if page.skipped:
+            logger.warning(
+                "試合一覧の %d ページ目で、%d 件を読めませんでした: %s",
+                totals.pages_read,
+                page.skipped,
+                page.first_error,
+            )
         plan = _planPage(conn, page.rows, full=full, deleted_before=deleted_before)
         if full:
             totals.restored_count += plan.deleted_count

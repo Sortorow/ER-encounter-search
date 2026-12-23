@@ -272,7 +272,7 @@ def testMyPartySizeComesFromSavedStats(conn):
     [
         (2, repo.DETAIL_COMPLETE, 0, STATUS_COMPLETE, None),
         (2, None, 0, STATUS_NONE, "まだ取得していません"),
-        (6, None, 0, STATUS_NOT_TARGET, "Cobalt は対象モード"),
+        (6, None, 0, STATUS_NOT_TARGET, "Cobalt は「設定」の「対象モード」に"),
         (2, repo.DETAIL_PENDING, 0, STATUS_PENDING, "保留"),
         (2, None, 1, STATUS_FAILED, "失敗しました(1 回)。次の同期で取り直します"),
         (
@@ -280,7 +280,7 @@ def testMyPartySizeComesFromSavedStats(conn):
             None,
             DETAIL_MAX_ATTEMPTS,
             STATUS_FAILED,
-            f"{DETAIL_MAX_ATTEMPTS} 回失敗しました。[同期] を押すと、もう一度取り直します",
+            f"{DETAIL_MAX_ATTEMPTS} 回失敗しました。「同期」を押すと、もう一度取り直します",
         ),
     ],
 )

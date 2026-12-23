@@ -5,7 +5,9 @@ HTTP の呼び出しは _request() の1か所に集め、その中でレート�
 """
 
 import json
+import logging
 import math
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -31,6 +33,10 @@ MAX_RETRIES_429 = 3
 RETRY_BACKOFF_SEC = (1.5, 3.0, 6.0)
 # 429 の Retry-After を、これより長くは待たない(待っている間は、キャンセルも効かないため)
 MAX_RETRY_AFTER_SEC = 60.0
+# パスの中の userId(エラーの文とログには出さない)
+_USER_ID_IN_PATH = re.compile(r"(/uid/)[^/]+")
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -123,6 +129,8 @@ class ErApiClient:
         if params:
             url += "?" + urlencode(params)
         headers = {"x-api-key": self._api_key, "accept": "application/json"}
+        # ここから先でパスを使うのは、エラーの文だけ
+        path = _USER_ID_IN_PATH.sub(r"\1…", path)
 
         for attempt in range(MAX_RETRIES_429 + 1):
             self.rate_limiter.acquire()
@@ -151,13 +159,17 @@ class ErApiClient:
                     raise ApiRateLimitError(
                         f"{_describeLongWait(wait_seconds, self._now())}: {path}"
                     )
+                logger.warning(
+                    "429 を受け取りました。%.1f 秒待って、もう一度試します", wait_seconds
+                )
                 self.clock.sleep(wait_seconds)
                 continue
             if code == 403:
                 raise ApiAuthError(f"403: APIキーまたは権限を確認してください: {path}")
             if code == 404:
                 raise ApiNotFoundError(f"404: {path}")
-            raise ApiError(f"想定外の応答(HTTP {response.status_code}, code={code!r}): {path}")
+            code_text = code if isinstance(code, int) else type(code).__name__
+            raise ApiError(f"想定外の応答(HTTP {response.status_code}, code={code_text}): {path}")
 
         # ループは必ず return か raise で抜けるので、ここには来ない
         raise AssertionError("unreachable")

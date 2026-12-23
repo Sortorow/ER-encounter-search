@@ -13,7 +13,6 @@ import pytest
 
 from er_encounter_search import config as config_module
 from er_encounter_search.core.own_stats_view import NO_STATS_MESSAGE
-from er_encounter_search.gui import app as app_module
 from er_encounter_search.gui.app import EncounterApp
 from er_encounter_search.gui.history_tab import (
     DEFAULT_MODE_FILTER,
@@ -202,7 +201,9 @@ def testCobaltGameIsMarkedAsNotTarget(isolated, tk_root):
     selectGame(app, tk_root, 3)
     assert participantRows(app) == []
     assert app.history_tab.game_title_var.get() == f"{fmt(5)} Cobalt の試合"
-    assert "Cobalt は対象モード([設定])ではないので" in app.history_tab.participants_info_var.get()
+    assert "Cobalt は「設定」の「対象モード」に入っていないので" in (
+        app.history_tab.participants_info_var.get()
+    )
 
 
 def testSelectingGameShowsEveryoneInRankOrder(isolated, tk_root):
@@ -384,7 +385,7 @@ def testHistoryCannotBeUsedWhenDbFailsToOpen(isolated, tk_root, monkeypatch):
     def failingOpenDb(_path):
         raise sqlite3.OperationalError("unable to open database file")
 
-    monkeypatch.setattr(app_module, "openDb", failingOpenDb)
+    monkeypatch.setattr("er_encounter_search.core.data_move.openDb", failingOpenDb)
     app = makeApp(tk_root)
     assert app.status_var.get().startswith("起動できませんでした")
     assert str(app.history_tab.mode_combo["state"]) == "disabled"

@@ -48,6 +48,8 @@ class Tab(Protocol):
 
     def refresh(self) -> None: ...
 
+    def setEnabled(self, enabled: bool) -> None: ...
+
 
 def makeTree(
     parent: ttk.Frame,

@@ -3,6 +3,7 @@
 Tk を起動できない環境(画面のない CI など)では、スキップする。
 """
 
+import json
 import sys
 import threading
 import time
@@ -10,11 +11,13 @@ import tkinter as tk
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from tkinter import ttk
+from urllib.parse import urlsplit
 
 import pytest
 
 from er_encounter_search import config as config_module
 from er_encounter_search.api.client import TransportResponse
+from er_encounter_search.app_log import LOG_FILE_NAME
 from er_encounter_search.config import (
     AppConfig,
     getConfigPath,
@@ -47,6 +50,7 @@ from fakes import (
     loadL10nSample,
     makeClient,
     makeFixtureServer,
+    privateTexts,
 )
 
 SECRET = "gui-secret-key-value"
@@ -460,7 +464,7 @@ def testCancelledUpdateSaysWhichButtonToPress(configured, tk_root):
     harness.pumpUntil(lambda: not app.syncing)
     assert app.status_var.get().startswith(
         "最新の情報の取得をキャンセルしました。"
-        "もう一度 [最新の情報を取得] を押すと、続きから取得します"
+        "もう一度「最新の情報を取得」を押すと、続きから取得します"
     )
 
 
@@ -518,8 +522,8 @@ def testSyncWithoutNicknameShowsGuidance(isolated, tk_root):
     harness.app.startSync()
     assert not harness.app.syncing
     assert harness.app.status_var.get() == NICKNAME_MISSING_MESSAGE
-    # 画面では CLI のコマンドではなく [設定] を案内する(exe では python -m が使えない)
-    assert "[設定]" in NICKNAME_MISSING_MESSAGE
+    # 画面では CLI のコマンドではなく「設定」を案内する(exe では python -m が使えない)
+    assert "「設定」" in NICKNAME_MISSING_MESSAGE
     assert "python -m" not in NICKNAME_MISSING_MESSAGE
     assert harness.server.requests == []
 
@@ -577,13 +581,13 @@ def testSettingsShowWhereTheKeyIsButNeverItsValue(configured, tk_root):
     assert "見つかりました(環境変数 ER_API_KEY)" in texts
     # 保存先のフォルダ(設定ファイルと DB を置く)
     assert str(getDataDir()) in texts
-    assert "設定ファイル(config.json)と DB(encounters.db)を置くフォルダです" in texts
+    assert "設定ファイル(config.json)、DB(encounters.db)、ログを置くフォルダです" in texts
     assert not any(SECRET in text for text in texts)
     # 今の設定が入っている
-    assert dialog.nickname_var.get() == FIXTURE_MY_NICKNAME
-    assert dialog.rate_var.get() == "1"
-    assert {mode: var.get() for mode, var in dialog.mode_vars.items()} == {2: True, 3: True}
-    assert dialog.exclude_bots_var.get() is True
+    assert dialog.fields["my_nickname"].get() == FIXTURE_MY_NICKNAME
+    assert dialog.fields["rate_per_sec"].get() == "1"
+    assert dialog.fields["target_modes"].get() == {2, 3}
+    assert dialog.fields["exclude_bots"].get() is True
 
     dialog.close()
     assert harness.app.settings_dialog is None
@@ -597,8 +601,8 @@ def testSavingSettingsWritesConfigAndRerunsSearch(configured, tk_root):
     assert app.search_tab.result_var.get() == "見つかりませんでした(bot を除く)"
 
     dialog = harness.openSettings()
-    dialog.exclude_bots_var.set(False)
-    dialog.rate_var.set("0.5")
+    dialog.fields["exclude_bots"].set(False)
+    dialog.fields["rate_per_sec"].set("0.5")
     dialog.save()
 
     assert dialog.closed
@@ -615,7 +619,7 @@ def testSavingSettingsWritesConfigAndRerunsSearch(configured, tk_root):
 def testInvalidSettingsAreNotSaved(configured, tk_root):
     harness = Harness(tk_root, makeFixtureServer())
     dialog = harness.openSettings()
-    dialog.rate_var.set("10")
+    dialog.fields["rate_per_sec"].set("10")
     dialog.save()
 
     assert "0.1〜1 で入力してください" in dialog.error_var.get()
@@ -628,8 +632,8 @@ def testNicknameSetInSettingsIsUsedBySync(isolated, monkeypatch, tk_root):
     monkeypatch.setenv("ER_API_KEY", SECRET)
     harness = Harness(tk_root, makeFixtureServer(only_detailed=True))
     dialog = harness.openSettings()
-    assert dialog.nickname_var.get() == ""
-    dialog.nickname_var.set(f" {FIXTURE_MY_NICKNAME} ")
+    assert dialog.fields["my_nickname"].get() == ""
+    dialog.fields["my_nickname"].set(f" {FIXTURE_MY_NICKNAME} ")
     dialog.save()
 
     harness.syncToEnd()
@@ -972,3 +976,136 @@ def testSettingsShowUnknownFieldsOnlyWhenThereAreSome(configured, tk_root):
     text = dialog.unknown_fields_label.cget("text")
     assert text == "1 件: newModeInfo(辞書)"
     dialog.close()
+
+
+# ---- 設定ファイルの不正な項目(PLAN_REFACTORING.md の R2-1) ----
+
+
+def testInvalidItemDoesNotBlockTheAppAndIsFixedBySaving(configured, tk_root):
+    # 前は、1項目が不正なだけで起動できず、[設定] も押せなかった
+    getConfigPath().write_text(
+        json.dumps({"my_nickname": FIXTURE_MY_NICKNAME, "rate_per_sec": "fast", "future": 1}),
+        encoding="utf-8",
+    )
+    harness = Harness(tk_root, makeFixtureServer(only_detailed=True))
+    app = harness.app
+    problem = "設定ファイルの rate_per_sec は、正の数にしてください。今は既定値の 1 を使っています"
+    assert app.status_var.get() == f"{problem}。「設定」で保存し直すと直ります"
+    assert str(app.status_label["style"]) == "Error.TLabel"
+
+    # 既定値で同期できる。結果にも、不正な項目があることを出す
+    harness.syncToEnd()
+    assert app.status_var.get().startswith("同期が終わりました")
+    assert problem in app.status_var.get()
+
+    dialog = harness.openSettings()
+    assert dialog.error_var.get() == problem
+    assert dialog.fields["rate_per_sec"].get() == "1"
+    dialog.save()
+    assert app.status_var.get() == "設定を保存しました"
+    assert loadConfig(getConfigPath()).problems == ()
+    assert json.loads(getConfigPath().read_text(encoding="utf-8"))["future"] == 1
+
+
+def testBrokenConfigFileStartsWithDefaultsAndIsKept(configured, tk_root):
+    getConfigPath().write_text('{"my_nickname": "MyPl', encoding="utf-8")
+    harness = Harness(tk_root, makeFixtureServer())
+    assert "JSON として読めない" in harness.app.status_var.get()
+    dialog = harness.openSettings()
+    dialog.fields["my_nickname"].set(FIXTURE_MY_NICKNAME)
+    dialog.save()
+    assert loadConfig(getConfigPath()).my_nickname == FIXTURE_MY_NICKNAME
+    broken = getConfigPath().with_name("config.json.broken")
+    assert broken.read_text(encoding="utf-8") == '{"my_nickname": "MyPl'
+
+
+# ---- ログ(PLAN_REFACTORING.md の R2-4) ----
+
+
+def readLog() -> str:
+    return (getDataDir() / LOG_FILE_NAME).read_text(encoding="utf-8")
+
+
+def testLogHasTheSyncStepsButNoPrivateTexts(configured, tk_root):
+    server = makeFixtureServer()
+    # 参加者の1人と、試合一覧の1件を、想定外の形にする
+    detail_rows = server.game_details[FIXTURE_RANK_GAME_ID]
+    other_row = next(row for row in detail_rows if row["nickname"] != FIXTURE_MY_NICKNAME)
+    other_row["teamNumber"] = "SecretTeamName"
+    server.games_by_nickname[FIXTURE_MY_NICKNAME][2]["startDtm"] = "SecretStartDtm"
+    harness = Harness(tk_root, server)
+    harness.syncToEnd()
+    harness.app.onClose()
+
+    text = readLog()
+    for expected in (
+        "起動しました: 画面(ソース)",
+        "設定: my_nickname=(設定済み)、rate_per_sec=1、",
+        "同期を始めます: 全体、対象モード [2, 3]",
+        "試合一覧の 1 ページ目で、1 件を読めませんでした: startDtm を日時として読めません",
+        f"試合 {FIXTURE_RANK_GAME_ID} の参加者 1 人を読めませんでした: teamNumber が整数では",
+        "の詳細がありません(404)",
+        "同期を終えました",
+        "終了します",
+    ):
+        assert expected in text, expected
+    private = privateTexts(server, SECRET, "SecretTeamName", "SecretStartDtm", str(configured))
+    assert len(private) > 20
+    assert [value for value in private if value in text] == []
+
+
+@pytest.mark.parametrize("path", ["/v1/user/nickname", "/v1/user/games/uid/", "/v1/games/"])
+@pytest.mark.parametrize("kind", ["unexpected", "server_error"])
+def testLogOfFailedSyncHasNoPrivateTexts(configured, tk_root, path, kind):
+    server = makeFixtureServer()
+
+    class BrokenTransport:
+        def get(self, url, headers, timeout):
+            if urlsplit(url).path.startswith(path):
+                if kind == "unexpected":
+                    # 想定外の例外。文に何が入っているか分からない
+                    raise RuntimeError(f"{url} {headers} Player01")
+                return TransportResponse(500, f"{url} {headers} Player01")
+            return server.get(url, headers, timeout)
+
+    harness = Harness(tk_root, server, BrokenTransport())
+    harness.syncToEnd()
+    assert "中断しました" in harness.app.status_var.get()
+
+    text = readLog()
+    if kind == "unexpected":
+        assert "ERROR core.sync_all: 想定外のエラーで止まりました\n  RuntimeError\n" in text
+        # 起きた場所は分かる
+        assert "    er_encounter_search/api/client.py:" in text
+    else:
+        assert (
+            "WARNING core.sync_all: 処理を中断しました\n  ApiError: 想定外の応答(HTTP 500" in text
+        )
+    private = privateTexts(server, SECRET, str(configured))
+    assert [value for value in private if value in text] == []
+
+
+def testCallbackErrorIsLoggedWithoutItsMessage(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer())
+
+    def brokenCallback():
+        raise RuntimeError("SecretPlayerName")
+
+    tk_root.after(0, brokenCallback)
+    harness.pumpUntil(lambda: "予期しないエラー" in harness.app.status_var.get())
+    text = readLog()
+    assert "ERROR gui.app: 画面の処理で想定外のエラーが起きました\n  RuntimeError\n" in text
+    assert "brokenCallback" in text
+    assert "SecretPlayerName" not in text
+
+
+def testLogCanBeTurnedOff(configured, tk_root):
+    harness = Harness(tk_root, makeFixtureServer(only_detailed=True))
+    dialog = harness.openSettings()
+    dialog.fields["write_log"].set(False)
+    dialog.save()
+    text = readLog()
+    assert text.endswith("設定を保存しました。変えた項目: write_log\n")
+    harness.syncToEnd()
+    harness.app.onClose()
+    assert readLog() == text

@@ -206,7 +206,7 @@ def describeMissingParticipants(game: GameListItem, target_modes: Collection[int
         return None
     if status == STATUS_NOT_TARGET:
         return (
-            f"{formatMode(game.matching_mode)} は対象モード([設定])ではないので、"
+            f"{formatMode(game.matching_mode)} は「設定」の「対象モード」に入っていないので、"
             "参加者を取得していません"
         )
     if status == STATUS_PENDING:
@@ -217,10 +217,10 @@ def describeMissingParticipants(game: GameListItem, target_modes: Collection[int
         if game.detail_attempts >= DETAIL_MAX_ATTEMPTS:
             return (
                 f"参加者の取得に {game.detail_attempts} 回失敗しました。"
-                "[同期] を押すと、もう一度取り直します"
+                "「同期」を押すと、もう一度取り直します"
             )
         return f"参加者の取得に失敗しました({game.detail_attempts} 回)。次の同期で取り直します"
-    return "参加者をまだ取得していません。[最新の情報を取得] を押すと取得します"
+    return "参加者をまだ取得していません。「最新の情報を取得」を押すと取得します"
 
 
 def _sortKey(participant: Participant) -> tuple[bool, int, int, int, str]:

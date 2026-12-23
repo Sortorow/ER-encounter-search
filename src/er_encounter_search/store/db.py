@@ -3,12 +3,15 @@
 接続はスレッドをまたいで共有しない。スレッドごとに openDb() で開く(WAL モード)。
 """
 
+import logging
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA_VERSION = 5
+
+logger = logging.getLogger(__name__)
 
 # バージョンごとのマイグレーション。キーは「そのバージョンにするための SQL」
 _MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -95,6 +98,9 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
 class SchemaVersionError(Exception):
     """DB のスキーマが、このアプリより新しい。"""
 
+    # メッセージをログに書いてよい(app_log.py)
+    is_log_safe = True
+
 
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
@@ -116,11 +122,12 @@ def openDb(path: Path | str) -> sqlite3.Connection:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     # autocommit=True にして、トランザクションは transaction() で明示的に張る
     conn = sqlite3.connect(str(path), autocommit=True)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=5000")
     try:
+        conn.row_factory = sqlite3.Row
+        # DB ではないファイルなら、ここで失敗する。閉じておかないと、ファイルを消せなくなる
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
         _migrate(conn)
     except BaseException:
         conn.close()
@@ -139,7 +146,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if current > SCHEMA_VERSION:
         raise SchemaVersionError(
             f"DB のスキーマ(バージョン {current})が、このアプリ(バージョン {SCHEMA_VERSION})"
-            "より新しいため開けません"
+            "より新しいため開けません。アプリを新しい版にしてください"
         )
     for version in range(current + 1, SCHEMA_VERSION + 1):
         with transaction(conn):
@@ -150,3 +157,5 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (str(version),),
             )
+    if current < SCHEMA_VERSION:
+        logger.info("DB の形を版 %d から %d にしました", current, SCHEMA_VERSION)

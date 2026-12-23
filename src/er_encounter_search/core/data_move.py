@@ -1,13 +1,17 @@
 """保存先を変えるときに、設定ファイルと DB を新しいフォルダに移す。
 
 docs/PLAN.md 13章「保存先を変える機能」。途中で失敗しても、元のデータが残る順に進める。
-1. copyData: 新しいフォルダに書き込めるか確かめ、DB と設定ファイルを写す。DB は SQLite の
-   バックアップの機能で写す(WAL に残っている分も含めて、そろった状態で写る)。一時的な名前で
-   写し、quick_check で確かめてから本来の名前にする。元になければ、空の DB と既定の設定を作る。
-   失敗したら、新しいフォルダに作ったファイルを消す。
-2. 呼び出す側が保存先の記録(config.saveDataDir)を書き換え、DB を開き直す。
-3. removeData: 元のフォルダの、このツールのファイルだけを消す。フォルダは消さない(exe の
-   フォルダのこともあるため)。消せなかったファイルは返す。
+prepareDataDir が 1〜3 を行い、失敗したら保存先は元のまま。
+1. copyData(今のデータを移すとき): 新しいフォルダに書き込めるか確かめ、DB と設定ファイルを写す。
+   DB は SQLite のバックアップの機能で写す(WAL に残っている分も含めて、そろった状態で写る)。
+   一時的な名前で写し、quick_check で確かめてから本来の名前にする。元になければ、空の DB と
+   既定の設定を作る。失敗したら、新しいフォルダに作ったファイルを消す。
+2. openDataDir: 新しいフォルダの設定ファイルと DB を開けることを確かめる。開けないデータ(新しい版の
+   DB など)に切り替えると、起動し直しても直らないため。
+3. 保存先の記録(config.saveDataDir)を書き換える。
+4. removeOldData(今のデータを移したとき): 元のフォルダの、このツールのファイルだけを消す。ログと、
+   読めなかった設定ファイルの控えは、新しいフォルダに移す。フォルダは消さない(exe のフォルダの
+   こともあるため)。消せなかったファイルは返す。
 
 同期のロックは呼び出す側が取る(画面は app.py、データの削除と同じ)。
 """
@@ -19,14 +23,21 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from er_encounter_search.app_log import LOG_FILE_NAMES
 from er_encounter_search.config import (
+    BROKEN_CONFIG_FILE_NAME,
     CONFIG_FILE_NAME,
     DB_FILE_NAME,
     AppConfig,
+    ConfigError,
+    getConfigPath,
+    getDbPath,
     isSameDir,
+    loadConfig,
     saveConfig,
+    saveDataDir,
 )
-from er_encounter_search.store.db import openDb
+from er_encounter_search.store.db import SchemaVersionError, openDb
 from er_encounter_search.store.sync_lock import SYNC_LOCK_SUFFIX
 
 # DB の付属のファイル(WAL、共有メモリ、同期のロック)
@@ -36,6 +47,10 @@ COPYING_SUFFIX = ".copying"
 WRITE_TEST_NAME = ".er_encounter_search_write_test"
 # OneDrive の同期のフォルダを指す環境変数
 ONEDRIVE_ENV_NAMES = ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")
+# なくても動くファイル。保存先を変えた後に移す(移せなくても、保存先は変わる)
+EXTRA_FILE_NAMES = (*LOG_FILE_NAMES, BROKEN_CONFIG_FILE_NAME)
+# 保存先の設定ファイルか DB を開けないときの例外
+OPEN_ERRORS = (ConfigError, SchemaVersionError, sqlite3.Error, OSError)
 
 
 class DataMoveError(Exception):
@@ -46,13 +61,30 @@ class DataMoveError(Exception):
 class DataDirChange:
     """保存先を変えた結果。
 
-    moved: 今のデータを移したか(False なら、新しいフォルダにあったデータを使った)。
+    moved: 今のデータを移したか(False なら、元のフォルダのデータは残っている)。
+    is_new: 移さず、新しいフォルダにもデータがなかったので、空の状態から始めたか。
     remaining: 元のフォルダで消せなかったファイル。
     """
 
     new_dir: Path
     moved: bool
+    is_new: bool = False
     remaining: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True)
+class OpenedData:
+    """開いた保存先。conn は、使う側が閉じる。"""
+
+    data_dir: Path
+    config: AppConfig
+    conn: sqlite3.Connection
+
+
+def openDataDir(data_dir: Path) -> OpenedData:
+    """保存先の設定ファイルを読み、DB を開く。開けなければ OPEN_ERRORS のどれか。"""
+    config = loadConfig(getConfigPath(data_dir))
+    return OpenedData(data_dir, config, openDb(getDbPath(data_dir)))
 
 
 def dataFilePaths(folder: Path) -> tuple[Path, ...]:
@@ -161,6 +193,50 @@ def copyData(old_dir: Path, new_dir: Path) -> None:
         raise DataMoveError(f"データを新しいフォルダに写せませんでした: {error}") from error
 
 
+def prepareDataDir(old_dir: Path | None, new_dir: Path, *, move: bool) -> OpenedData:
+    """new_dir を保存先にし、開いて返す。できなければ DataMoveError(保存先は元のまま)。
+
+    move なら、old_dir のデータを写してから開く。そうでなければ、new_dir にあるデータを使う
+    (なければ、空の DB と既定の設定で始める)。
+    """
+    if move:
+        if old_dir is None:
+            raise DataMoveError("今の保存先が分からないので、データを移せません")
+        copyData(old_dir, new_dir)
+    else:
+        checkWritable(new_dir)
+    try:
+        opened = openDataDir(new_dir)
+    except OPEN_ERRORS as error:
+        if move:
+            removeData(new_dir)
+        raise DataMoveError(
+            f"そのフォルダのデータを開けないので、保存先は変えていません: {error}"
+        ) from error
+    try:
+        saveDataDir(new_dir)
+    except OSError as error:
+        opened.conn.close()
+        if move:
+            removeData(new_dir)
+        raise DataMoveError(f"保存先を記録できませんでした: {error}") from error
+    return opened
+
+
+def removeOldData(old_dir: Path, new_dir: Path) -> tuple[Path, ...]:
+    """データを移した後に、元のフォルダを片付ける。消せなかったファイルを返す。"""
+    remaining = list(removeData(old_dir))
+    for name in EXTRA_FILE_NAMES:
+        source = old_dir / name
+        if not source.exists():
+            continue
+        try:
+            shutil.move(source, new_dir / name)
+        except OSError:
+            remaining.append(source)
+    return tuple(remaining)
+
+
 def removeData(folder: Path) -> tuple[Path, ...]:
     """そのフォルダの、このツールのファイルだけを消す。消せなかったファイルを返す。"""
     remaining: list[Path] = []
@@ -190,7 +266,7 @@ def describeMoveConfirmation(
         f"今: {old_dir}",
         f"新しい保存先: {new_dir}",
         "",
-        "設定ファイル(config.json)と DB(encounters.db)を新しい保存先に移し、"
+        "設定ファイル(config.json)、DB(encounters.db)、ログを新しい保存先に移し、"
         "今のフォルダからは消します。DB が大きいと、少し時間がかかります。",
     ]
     if isSameDir(new_dir, app_dir):
@@ -216,13 +292,28 @@ def describeUseExistingConfirmation(new_dir: Path, *, unsaved: bool) -> str:
     lines = [
         f"{new_dir} には、すでに設定ファイルか DB があります。",
         "",
-        "[はい] を押すと、そのフォルダのデータを使います(上書きしません)。"
+        "「はい」を押すと、そのフォルダのデータを使います(上書きしません)。"
         "今のフォルダのデータは、移さずにそのまま残します。",
-        "[いいえ] を押すと、保存先を変えません。",
+        "「いいえ」を押すと、保存先を変えません。",
     ]
     if unsaved:
         lines += ["", "この画面でまだ保存していない変更は、元に戻ります。"]
     return "\n".join(lines)
+
+
+def describeStartNewConfirmation(new_dir: Path) -> str:
+    """今の保存先のデータを開けないときに、空のフォルダを保存先にする確認の文。"""
+    return "\n".join(
+        [
+            f"新しい保存先: {new_dir}",
+            "",
+            "今の保存先のデータは開けないので、移せません。新しい保存先で、設定も試合も空の状態から"
+            "始めます。",
+            "今の保存先のデータは、消さずにそのまま残します。",
+            "",
+            "変えますか？",
+        ]
+    )
 
 
 def describeChange(change: DataDirChange, *, include_dir: bool = True) -> str:
@@ -230,7 +321,10 @@ def describeChange(change: DataDirChange, *, include_dir: bool = True) -> str:
 
     include_dir: 新しい保存先のパスを入れるか(設定のウィンドウでは、すぐ上にパスを出すので省く)。
     """
-    if not change.moved:
+    if change.is_new:
+        where = f" {change.new_dir} に" if include_dir else ""
+        text = f"保存先を{where}変えました。空の状態から始めます"
+    elif not change.moved:
         where = f"{change.new_dir} の" if include_dir else "そのフォルダにあった"
         text = f"保存先を変えました。{where}データを使います"
     else:

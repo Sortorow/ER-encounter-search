@@ -105,6 +105,9 @@ NAMES_UNCHANGED = "unchanged"
 class GameNamesError(Exception):
     """名前を取得できなかった(ダウンロードの失敗、または中身が想定と違う)。"""
 
+    # メッセージをログに書いてよい(app_log.py)
+    is_log_safe = True
+
 
 class DownloadSession(Protocol):
     """ダウンロードに使う HTTP セッション(requests.Session と同じ形)。テストでは偽物にする。"""
