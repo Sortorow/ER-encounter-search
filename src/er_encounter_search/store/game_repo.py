@@ -89,6 +89,32 @@ class GameStatValue:
     value: Any  # そのキーがなければ None
 
 
+@dataclass(frozen=True)
+class RpGame:
+    """Rank の試合の1件と、RP の値(成績がない、または数値でなければ None)。"""
+
+    game_id: int
+    start_dtm: str
+    my_character_num: int | None
+    my_character_name: str | None  # 名前を取得していない番号なら None
+    my_game_rank: int | None
+    rp_before: int | None
+    rp_after: int | None
+    gain: int | None  # 増減(gain_in_game + entry_cost)
+    gain_in_game: int | None  # 試合の成績で増えた分
+    entry_cost: int | None  # 参加費(負の値)
+
+
+# RpGame の項目と、成績のキー
+_RP_KEYS = {
+    "rp_before": "mmrBefore",
+    "rp_after": "mmrAfter",
+    "gain": "mmrGain",
+    "gain_in_game": "mmrGainInGame",
+    "entry_cost": "mmrLossEntryCost",
+}
+
+
 # ---- 一覧と集計のもと ----
 
 
@@ -207,6 +233,25 @@ def listRankedGames(
         )
         for row in rows
     ]
+
+
+def listRpGames(conn: sqlite3.Connection, game_filter: GameFilter) -> list[RpGame]:
+    """条件に合う試合と、その RP の値を、古い順に返す(Rank だけにするのは呼び出し側)。"""
+    conditions, params = game_filter.toSql()
+    values = "".join(f", {_statValue(key, ('integer',))} AS {n}" for n, key in _RP_KEYS.items())
+    rows = conn.execute(
+        f"""
+        SELECT g.game_id, g.start_dtm, g.my_character_num, cn.name AS my_character_name,
+               g.my_game_rank{values}
+        FROM my_games g
+          LEFT JOIN my_game_stats s ON s.game_id = g.game_id
+          {joinCharacterName("g.my_character_num")}
+        {whereClause(conditions)}
+        ORDER BY unixepoch(g.start_dtm), g.game_id
+        """,
+        params,
+    ).fetchall()
+    return [RpGame(**dict(row)) for row in rows]
 
 
 def listStatValues(

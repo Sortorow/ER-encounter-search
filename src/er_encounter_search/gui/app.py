@@ -7,6 +7,7 @@
   - 試合の履歴(history_tab.py): 自分の試合の一覧と、選んだ試合の参加者と自分の成績。
     「表示」を「ビルド」にすると、試合ごとのビルドを見比べる表になる(build_panel.py)。
   - 成績(stats_tab.py): 切り口(キャラ、時間帯、曜日など)ごとの、自分の順位の集計。
+  - ランク(rank_tab.py): Rank の試合の RP の推移のグラフと表。
   - タブの中身は、開いたときと、同期が終わったときに読み直す。開いていないタブは読まない
     (開いたときに読むので)。
 - 取得のボタンは2つ(PLAN.md 13章「データ削除機能で決めたこと」)。
@@ -64,6 +65,8 @@ from er_encounter_search.display import (
 from er_encounter_search.gui.data_session import DataSession
 from er_encounter_search.gui.history_tab import TAB_TITLE as HISTORY_TAB_TITLE
 from er_encounter_search.gui.history_tab import HistoryTab
+from er_encounter_search.gui.rank_tab import TAB_TITLE as RANK_TAB_TITLE
+from er_encounter_search.gui.rank_tab import RankTab
 from er_encounter_search.gui.search_tab import TAB_TITLE as SEARCH_TAB_TITLE
 from er_encounter_search.gui.search_tab import SearchTab
 from er_encounter_search.gui.settings_dialog import SettingsDialog
@@ -228,10 +231,22 @@ class EncounterApp:
             get_config=lambda: self.config,
             now=lambda: self._now(),
         )
-        self._tabs: tuple[Tab, ...] = (self.search_tab, self.history_tab, self.stats_tab)
+        self.rank_tab = RankTab(
+            self.notebook,
+            get_conn=lambda: self.conn,
+            now=lambda: self._now(),
+            on_open_game=lambda game_id: self.openGameInHistory(game_id, own_stats=True),
+        )
+        self._tabs: tuple[Tab, ...] = (
+            self.search_tab,
+            self.history_tab,
+            self.stats_tab,
+            self.rank_tab,
+        )
         self.notebook.add(self.search_tab.frame, text=SEARCH_TAB_TITLE)
         self.notebook.add(self.history_tab.frame, text=HISTORY_TAB_TITLE)
         self.notebook.add(self.stats_tab.frame, text=STATS_TAB_TITLE)
+        self.notebook.add(self.rank_tab.frame, text=RANK_TAB_TITLE)
         self.notebook.bind("<<NotebookTabChanged>>", self.onTabChanged)
 
         # 下段: 進捗バー、状態、キャンセル
@@ -362,14 +377,17 @@ class EncounterApp:
         if self._currentTab() is not self._shown_tab:
             self.refreshCurrentTab()
 
-    def openGameInHistory(self, game_id: int) -> None:
-        """プレイヤー検索のタブで選んだ試合を、試合の履歴のタブで開く(右のタブは「参加者」)。"""
+    def openGameInHistory(self, game_id: int, *, own_stats: bool = False) -> None:
+        """ほかのタブで選んだ試合を、試合の履歴のタブで開く。
+
+        右のタブは、own_stats なら「自分の成績」、そうでなければ「参加者」。
+        """
         if self.conn is None:
             return
         self.notebook.select(self.history_tab.frame)
         # showGame が読み直すので、タブの切り替えのイベントでは読み直さない
         self._shown_tab = self.history_tab
-        if not self.history_tab.showGame(game_id):
+        if not self.history_tab.showGame(game_id, own_stats=own_stats):
             self._setStatus("その試合は見つかりませんでした(削除した後かもしれません)", error=True)
 
     def _tickClock(self) -> None:

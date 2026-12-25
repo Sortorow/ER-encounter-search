@@ -269,6 +269,7 @@ ER-encounter-search/
       own_stats_view.py     # 1試合の自分の成績とビルドの表示
       build_list.py         # 試合の履歴の「ビルド」の表示の一覧
       stats_local.py        # 成績の集計
+      rp_history.py         # RP の推移
       data_deletion.py      # データの削除(N 日より前、またはすべての試合と、その参加者)
       data_move.py          # 保存先を変えるときの、設定ファイルと DB の移動
     gui/
@@ -279,6 +280,8 @@ ER-encounter-search/
       history_tab.py        # 「試合の履歴」のタブ
       build_panel.py        # 試合の履歴の「ビルド」の表示
       stats_tab.py          # 「成績」のタブ
+      rank_tab.py           # 「ランク」のタブ
+      rp_chart.py           # RP の推移のグラフ(Canvas に描く)
       sync_worker.py        # 同期のスレッド(Tk に依存しない)
       settings_dialog.py    # 設定のウィンドウ。保存先とデータの削除の欄もここ
       license_dialog.py     # ライセンスのウィンドウ(設定のウィンドウの「ライセンス...」から開く)

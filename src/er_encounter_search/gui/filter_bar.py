@@ -104,9 +104,9 @@ class FilterBar:
     # ---- 値 ----
 
     def rangeFilter(self) -> GameFilter:
-        """今のモードと期間の条件(addMode と addPeriod を呼んだ後に使う)。"""
+        """今のモードと期間の条件。addMode を呼んでいなければ、モードでは絞り込まない。"""
         return GameFilter(
-            modes=dict(self._mode_choices)[self.mode_var.get()],
+            modes=dict(self._mode_choices)[self.mode_var.get()] if self._mode_choices else None,
             since=sinceForPeriod(self.period_var.get(), self._now()),
         )
 
