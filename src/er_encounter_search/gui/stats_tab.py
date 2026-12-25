@@ -40,20 +40,15 @@ from er_encounter_search.core.stats_local import (
 )
 from er_encounter_search.display import formatCharacter, formatParty
 from er_encounter_search.domain import API_HISTORY_DAYS
+from er_encounter_search.gui.filter_bar import FilterBar
 from er_encounter_search.gui.widgets import (
-    DEFAULT_MODE_FILTER,
-    DEFAULT_PERIOD_FILTER,
-    PERIOD_FILTERS,
     RANKED_MODE_FILTERS,
     ColumnSpec,
     HeadingSorter,
-    makeChoiceCombo,
     makeTree,
     setDisplayColumns,
-    sinceForPeriod,
 )
 from er_encounter_search.store import game_repo
-from er_encounter_search.store.game_filter import GameFilter
 
 TAB_TITLE = "成績"
 
@@ -291,43 +286,18 @@ class StatsTab:
         frame.rowconfigure(2, weight=1)
 
         # 上: 切り口と絞り込み
-        filter_row = ttk.Frame(frame)
-        filter_row.grid(row=0, column=0, sticky="w", pady=(0, 8))
-        ttk.Label(filter_row, text="表示:").grid(row=0, column=0, padx=(0, 4))
+        self.filter_bar = bar = FilterBar(frame, now=self._now, on_change=self.refresh)
+        bar.frame.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self.view_var = tk.StringVar(value=DEFAULT_VIEW_FILTER)
-        self.view_combo = makeChoiceCombo(
-            filter_row,
-            self.view_var,
-            (label for label, _view in VIEW_FILTERS),
-            column=1,
-            on_select=self.refresh,
+        self.view_combo = bar.addCombo(
+            "表示:", self.view_var, (label for label, _view in VIEW_FILTERS)
         )
-        ttk.Label(filter_row, text="モード:").grid(row=0, column=2, padx=(12, 4))
-        self.mode_var = tk.StringVar(value=DEFAULT_MODE_FILTER)
-        self.mode_combo = makeChoiceCombo(
-            filter_row,
-            self.mode_var,
-            (label for label, _modes in RANKED_MODE_FILTERS),
-            column=3,
-            on_select=self.refresh,
-        )
-        ttk.Label(filter_row, text="期間:").grid(row=0, column=4, padx=(12, 4))
-        self.period_var = tk.StringVar(value=DEFAULT_PERIOD_FILTER)
-        self.period_combo = makeChoiceCombo(
-            filter_row,
-            self.period_var,
-            (label for label, _days in PERIOD_FILTERS),
-            column=5,
-            on_select=self.refresh,
-        )
+        self.mode_combo, self.mode_var = bar.addMode(RANKED_MODE_FILTERS), bar.mode_var
+        self.period_combo, self.period_var = bar.addPeriod(), bar.period_var
         self.min_games_var = tk.BooleanVar(value=False)
-        self.min_games_check = ttk.Checkbutton(
-            filter_row,
-            text=f"{MIN_GAMES}試合以上だけ",
-            variable=self.min_games_var,
-            command=self._render,
+        self.min_games_check = bar.addCheck(
+            f"{MIN_GAMES}試合以上だけ", self.min_games_var, on_toggle=self._render
         )
-        self.min_games_check.grid(row=0, column=6, padx=(12, 0))
 
         # 対象の試合の数などの説明(長くなることがあるので折り返す)
         self.info_var = tk.StringVar()
@@ -368,10 +338,7 @@ class StatsTab:
         view = self.selectedView()
         if view != self._shown_view:
             self._applyView(view)
-        game_filter = GameFilter(
-            modes=dict(RANKED_MODE_FILTERS)[self.mode_var.get()],
-            since=sinceForPeriod(self.period_var.get(), self._now()),
-        )
+        game_filter = self.filter_bar.rangeFilter()
         if view in COUNT_VIEWS:
             self._table = computeCounts(conn, view, game_filter)
         else:
@@ -382,9 +349,7 @@ class StatsTab:
 
     def setEnabled(self, enabled: bool) -> None:
         """DB を開けない間は、操作できないようにする。"""
-        for widget in (self.view_combo, self.mode_combo, self.period_combo):
-            widget.configure(state="readonly" if enabled else "disabled")
-        self.min_games_check.configure(state="normal" if enabled else "disabled")
+        self.filter_bar.setEnabled(enabled)
 
     def selectedView(self) -> str:
         return dict(VIEW_FILTERS)[self.view_var.get()]

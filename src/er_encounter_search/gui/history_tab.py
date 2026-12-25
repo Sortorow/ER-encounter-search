@@ -56,21 +56,23 @@ from er_encounter_search.display import (
 )
 from er_encounter_search.domain import API_HISTORY_DAYS, TOP_RANKS
 from er_encounter_search.gui.build_panel import BuildPanel
+from er_encounter_search.gui.filter_bar import FilterBar
 from er_encounter_search.gui.widgets import (
     ALL_FILTER,
-    DEFAULT_MODE_FILTER,
-    DEFAULT_PERIOD_FILTER,
     MODE_FILTERS,
-    PERIOD_FILTERS,
     TAG_LABEL,
     ColumnSpec,
     HeadingSorter,
     TextLine,
-    makeChoiceCombo,
     makeReadOnlyText,
     makeTree,
     setTextLines,
-    sinceForPeriod,
+)
+from er_encounter_search.gui.widgets import (
+    DEFAULT_MODE_FILTER as DEFAULT_MODE_FILTER,
+)
+from er_encounter_search.gui.widgets import (
+    DEFAULT_PERIOD_FILTER as DEFAULT_PERIOD_FILTER,
 )
 from er_encounter_search.store import game_repo
 from er_encounter_search.store.game_filter import GameFilter
@@ -196,57 +198,28 @@ class HistoryTab:
         frame.rowconfigure(1, weight=1)
 
         # 上: 表示、絞り込み、試合の数
-        filter_row = ttk.Frame(frame)
-        filter_row.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        filter_row.columnconfigure(10, weight=1)
-        ttk.Label(filter_row, text="表示:").grid(row=0, column=0, padx=(0, 4))
+        self.filter_bar = bar = FilterBar(frame, now=self._now, on_change=self.refresh)
+        bar.frame.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self.view_var = tk.StringVar(value=DEFAULT_VIEW_FILTER)
-        self.view_combo = makeChoiceCombo(
-            filter_row,
+        self.view_combo = bar.addCombo(
+            "表示:",
             self.view_var,
             (label for label, _view in VIEW_FILTERS),
-            column=1,
             on_select=self.onViewSelect,
         )
-        ttk.Label(filter_row, text="キャラ:").grid(row=0, column=2, padx=(12, 4))
         self.character_var = tk.StringVar(value=ALL_FILTER)
-        self.character_combo = makeChoiceCombo(
-            filter_row,
-            self.character_var,
-            (CHARACTER_SAMPLE,),
-            column=3,
-            on_select=self.onCharacterSelect,
+        self.character_combo = bar.addCombo(
+            "キャラ:", self.character_var, (CHARACTER_SAMPLE,), on_select=self.onCharacterSelect
         )
         self.character_combo.configure(values=(ALL_FILTER,))
-        ttk.Label(filter_row, text="モード:").grid(row=0, column=4, padx=(12, 4))
-        self.mode_var = tk.StringVar(value=DEFAULT_MODE_FILTER)
-        self.mode_combo = makeChoiceCombo(
-            filter_row,
-            self.mode_var,
-            (label for label, _modes in MODE_FILTERS),
-            column=5,
-            on_select=self.refresh,
-        )
-        ttk.Label(filter_row, text="期間:").grid(row=0, column=6, padx=(12, 4))
-        self.period_var = tk.StringVar(value=DEFAULT_PERIOD_FILTER)
-        self.period_combo = makeChoiceCombo(
-            filter_row,
-            self.period_var,
-            (label for label, _days in PERIOD_FILTERS),
-            column=7,
-            on_select=self.refresh,
-        )
-        ttk.Label(filter_row, text="順位:").grid(row=0, column=8, padx=(12, 4))
+        self.mode_combo, self.mode_var = bar.addMode(MODE_FILTERS), bar.mode_var
+        self.period_combo, self.period_var = bar.addPeriod(), bar.period_var
         self.rank_var = tk.StringVar(value=ALL_FILTER)
-        self.rank_combo = makeChoiceCombo(
-            filter_row,
-            self.rank_var,
-            (label for label, _rank in RANK_FILTERS),
-            column=9,
-            on_select=self.refresh,
+        self.rank_combo = bar.addCombo(
+            "順位:", self.rank_var, (label for label, _rank in RANK_FILTERS)
         )
         self.count_var = tk.StringVar()
-        ttk.Label(filter_row, textvariable=self.count_var).grid(row=0, column=10, sticky="e")
+        bar.addRightText(self.count_var)
 
         # 下(試合の表示): 左に試合、右に参加者と自分の成績
         paned = ttk.Panedwindow(frame, orient="horizontal")
@@ -377,8 +350,7 @@ class HistoryTab:
         self.refresh()
         if game_id not in self._games:
             self._character_num = None
-            self.mode_var.set(ALL_FILTER)
-            self.period_var.set(ALL_FILTER)
+            self.filter_bar.clearRange()
             self.rank_var.set(ALL_FILTER)
             # 1回目の読み直しで、隠れていた試合の選択が外れているので、選び直す
             self._selected_game_id = game_id
@@ -387,14 +359,7 @@ class HistoryTab:
 
     def setEnabled(self, enabled: bool) -> None:
         """DB を開けない間は、操作できないようにする。"""
-        for combo in (
-            self.view_combo,
-            self.character_combo,
-            self.mode_combo,
-            self.period_combo,
-            self.rank_combo,
-        ):
-            combo.configure(state="readonly" if enabled else "disabled")
+        self.filter_bar.setEnabled(enabled)
 
     # ---- 表示と絞り込み ----
 
@@ -414,24 +379,17 @@ class HistoryTab:
             self.build_panel.frame.grid_remove()
             self.games_view.grid()
 
-    def _rangeFilter(self) -> GameFilter:
-        """モードと期間だけの条件(キャラの選択肢は、この範囲の試合から作る)。"""
-        return GameFilter(
-            modes=dict(MODE_FILTERS).get(self.mode_var.get()),
-            since=sinceForPeriod(self.period_var.get(), self._now()),
-        )
-
     def _gameFilter(self) -> GameFilter:
         """今の絞り込みの、すべての条件。"""
         return replace(
-            self._rangeFilter(),
+            self.filter_bar.rangeFilter(),
             character_num=self._character_num,
             max_rank=dict(RANK_FILTERS).get(self.rank_var.get()),
         )
 
     def _refreshCharacters(self, conn: sqlite3.Connection) -> None:
         """キャラの選択肢を、モードと期間で絞り込んだ試合のキャラ(試合の多い順)にする。"""
-        characters = game_repo.listMyCharacters(conn, self._rangeFilter())
+        characters = game_repo.listMyCharacters(conn, self.filter_bar.rangeFilter())
         self._characters = characters
         labels = [characterLabel(character) for character in characters]
         self.character_combo.configure(values=[ALL_FILTER, *labels])

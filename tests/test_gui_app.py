@@ -1109,3 +1109,18 @@ def testLogCanBeTurnedOff(configured, tk_root):
     harness.syncToEnd()
     harness.app.onClose()
     assert readLog() == text
+
+
+def testSyncEndsEvenIfShowingProgressFails(configured, tk_root, monkeypatch):
+    """進捗の表示で例外が起きても、画面が「同期中」のまま残らない。"""
+    harness = Harness(tk_root, makeFixtureServer(only_detailed=True))
+    app = harness.app
+
+    def fail():
+        raise RuntimeError("表示の失敗")
+
+    monkeypatch.setattr(app.sync, "_on_names_ready", fail)
+    harness.syncToEnd()
+    assert app.status_var.get().startswith("同期が終わりました")
+    assert str(app.sync_button.cget("state")) == "normal"
+    assert "ERROR gui.app: 画面の処理で想定外のエラーが起きました" in readLog()
