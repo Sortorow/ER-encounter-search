@@ -3,11 +3,13 @@
 Tk を起動できない環境(画面のない CI など)では、スキップする。
 """
 
+import gc
 import json
 import sys
 import threading
 import time
 import tkinter as tk
+import weakref
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from tkinter import ttk
@@ -861,6 +863,28 @@ def testDeleteRefusesWhileAnotherProcessSyncs(configured, tk_root):
     assert str(dialog.deletion_message_label["style"]) == "Error.TLabel"
     assert game_repo.countMyGames(harness.app.conn) == 20
     dialog.close()
+
+
+@pytest.mark.parametrize("use_default_dialogs", [False, True])
+def testClosedSettingsDisappearAtOnce(configured, tk_root, use_default_dialogs):
+    # 残ると、後で同期のスレッドで片付けられて、Tk の変数の片付けで同期が止まることがある
+    harness = syncedHarness(tk_root, ConfirmRecorder(False))
+    if use_default_dialogs:
+        # 実際のアプリと同じく、確認やフォルダのダイアログを差し替えない
+        harness.app._confirm = harness.app._choose_dir = harness.app._open_folder = None
+    gc.collect()
+    gc.disable()
+    try:
+        dialog = harness.openSettings()
+        dialog.openLicenses()
+        left = [weakref.ref(dialog), weakref.ref(dialog.deletion_days_var)]
+        left.append(weakref.ref(dialog.data_dir_var))
+        dialog.close()
+        del dialog
+        tk_root.update()
+        assert [ref() for ref in left] == [None, None, None]
+    finally:
+        gc.enable()
 
 
 def testEnterInDaysEntryDoesNotSaveSettings(configured, tk_root):

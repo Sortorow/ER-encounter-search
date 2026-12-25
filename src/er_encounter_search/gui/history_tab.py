@@ -3,8 +3,8 @@
 「表示」で、自分の試合の見せ方を切り替える。絞り込みと選んだ試合は、どちらの表示でも共通。
 - 試合: 左に自分の試合の一覧、右に選んだ試合を出す。右は「参加者」と「自分の成績」のタブに分ける。
   - 参加者: その試合の参加者全員(自分を含む。順位の順)。
-  - 自分の成績: 数字の表とビルド(PLAN_STATS.md 4.5節)。参加者を取得していない試合でも出す
-    (成績は試合一覧から取っているため)。
+  - 自分の成績(own_stats_panel.py): 数字の表とビルド(PLAN_STATS.md 4.5節)。
+    参加者を取得していない試合でも出す(成績は試合一覧から取っているため)。
   - 右のタブは、試合を選び直しても、選んでいたものを保つ。プレイヤー検索のタブから試合を開いた
     ときは、「参加者」に切り替える(参加者を見るための移動なので)。
 - ビルド(build_panel.py): 試合ごとのビルドを、横いっぱいの表で見比べる。右側は隠し、選んだ試合の
@@ -21,7 +21,6 @@ import tkinter as tk
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
-from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Any
 
@@ -36,15 +35,7 @@ from er_encounter_search.core.match_history import (
     listParticipants,
     participantStatus,
 )
-from er_encounter_search.core.own_stats_view import (
-    EQUIPMENT_SLOTS,
-    NO_STATS_MESSAGE,
-    OwnStatsView,
-    StatBlock,
-    describeOwnStats,
-    loadNameBook,
-    numberColumnLabels,
-)
+from er_encounter_search.core.own_stats_view import describeOwnStats, loadNameBook
 from er_encounter_search.display import (
     describeMissingParticipants,
     formatCharacter,
@@ -57,16 +48,13 @@ from er_encounter_search.display import (
 from er_encounter_search.domain import API_HISTORY_DAYS, TOP_RANKS
 from er_encounter_search.gui.build_panel import BuildPanel
 from er_encounter_search.gui.filter_bar import FilterBar
+from er_encounter_search.gui.own_stats_panel import OwnStatsPanel
 from er_encounter_search.gui.widgets import (
     ALL_FILTER,
     MODE_FILTERS,
-    TAG_LABEL,
     ColumnSpec,
     HeadingSorter,
-    TextLine,
-    makeReadOnlyText,
     makeTree,
-    setTextLines,
 )
 from er_encounter_search.gui.widgets import (
     DEFAULT_MODE_FILTER as DEFAULT_MODE_FILTER,
@@ -122,26 +110,6 @@ BOT_MARK = "bot"
 
 PARTICIPANTS_PAGE_TITLE = "参加者"
 OWN_STATS_PAGE_TITLE = "自分の成績"
-# 自分の成績のタブの行数。数字の表(Rank の試合で12行)、空き1行、ビルド(見出しと9行)に、
-# 長い特性が折り返す1行を足す。参加者のタブより低いので、ウィンドウは高くならない
-OWN_STATS_LINES = 24
-# 数字の表の、呼び名と値のあいだ、列と列のあいだ(ピクセル)
-LABEL_GAP = 20
-COLUMN_GAP = 32
-# 値の幅を決める見本。これより長い値は、右にはみ出す
-VALUE_SAMPLE = "999,999"
-BUILD_TITLE = "ビルド"
-BUILD_LABELS = ("武器", "戦術スキル", "装備", "特性", "スキル")
-# Text のタグ。行のタグ(TAG_NUMBERS など)で、タブの位置と折り返した行の始まりを決める
-TAG_HEADING = "heading"
-TAG_NUMBERS = "numbers"
-TAG_BUILD = "build"
-TAG_EQUIPMENT = "equipment"
-# 自分の成績のタブの1行
-type OwnStatsLine = TextLine
-# 数字の表の1つのセル: (呼び名か見出し, 値)。どちらも (文字, 文字のタグ)
-type NumberCell = tuple[tuple[str, tuple[str, ...]], tuple[str, tuple[str, ...]]]
-EMPTY_CELL: NumberCell = (("", ()), ("", ()))
 
 GAMES_TITLE = "自分の試合"
 NO_GAMES_MESSAGE = "自分の試合のデータがありません。「同期」を押してください"
@@ -254,11 +222,11 @@ class HistoryTab:
         self.detail_notebook = ttk.Notebook(right)
         self.detail_notebook.grid(row=1, column=0, sticky="nsew")
         self.participants_page = ttk.Frame(self.detail_notebook, padding=(6, 6, 6, 4))
-        self.own_stats_page = ttk.Frame(self.detail_notebook, padding=(8, 6, 8, 4))
+        self.own_stats = OwnStatsPanel(self.detail_notebook)
+        self.own_stats_page = self.own_stats.frame
         self.detail_notebook.add(self.participants_page, text=PARTICIPANTS_PAGE_TITLE)
         self.detail_notebook.add(self.own_stats_page, text=OWN_STATS_PAGE_TITLE)
         self._buildParticipants(self.participants_page)
-        self.own_stats_text = self._buildOwnStats(self.own_stats_page)
 
         # 下(ビルドの表示): 試合の表示と同じ場所に置き、表示を切り替えたときに入れ替える
         self.build_panel = BuildPanel(
@@ -282,39 +250,9 @@ class HistoryTab:
             row=2, column=0, columnspan=2, sticky="w", pady=(6, 0)
         )
 
-    def _buildOwnStats(self, page: ttk.Frame) -> tk.Text:
-        """自分の成績のタブ。文字を選んで写せるように、読み取り専用の Text にする。
-
-        数字の表は、タブの位置で列をそろえる(呼び名は左寄せ、値は右寄せ)。
-        """
-        page.columnconfigure(0, weight=1)
-        page.rowconfigure(0, weight=1)
-        body_font = tkfont.nametofont("TkDefaultFont")
-        # 見出しの太字。Font は参照がなくなると消えるので、持っておく
-        self._heading_font = tkfont.Font(font=body_font)
-        self._heading_font.configure(weight="bold")
-        text = makeReadOnlyText(page, height=OWN_STATS_LINES)
-        text.grid(row=0, column=0, sticky="nsew")
-        text.tag_configure(TAG_HEADING, font=self._heading_font)
-        text.tag_configure(TAG_NUMBERS, tabs=_numberTabs(body_font))
-        # ビルドは「見出し、内容」、装備は「見出し、位置、名前」。
-        # 折り返した行は、内容の位置から始める
-        build_width = max(body_font.measure(label) for label in BUILD_LABELS) + LABEL_GAP
-        slot_width = max(body_font.measure(label) for _slot, label in EQUIPMENT_SLOTS) + LABEL_GAP
-        text.tag_configure(TAG_BUILD, tabs=(build_width,), lmargin2=build_width)
-        text.tag_configure(
-            TAG_EQUIPMENT,
-            tabs=(build_width, build_width + slot_width),
-            lmargin2=build_width + slot_width,
-        )
-        return text
-
     def ownStatsText(self) -> str:
         """自分の成績のタブの文字(テストと確認用)。"""
-        return self.own_stats_text.get("1.0", "end-1c")
-
-    def _setOwnStats(self, lines: list[OwnStatsLine]) -> None:
-        setTextLines(self.own_stats_text, lines)
+        return self.own_stats.shownText()
 
     # ---- 画面(app.py)から呼ぶもの ----
 
@@ -542,7 +480,7 @@ class HistoryTab:
             matching_mode=game.matching_mode,
             names=loadNameBook(conn),
         )
-        self._setOwnStats(_ownStatsLines(view))
+        self.own_stats.show(view)
         reason = describeMissingParticipants(game, self._get_config().target_modes)
         if reason is not None:
             self.participants_info_var.set(reason)
@@ -560,7 +498,7 @@ class HistoryTab:
         self.participant_tree.delete(*self.participant_tree.get_children())
         self.game_title_var.set(NO_SELECTION_MESSAGE)
         self.participants_info_var.set("")
-        self._setOwnStats([])
+        self.own_stats.clear()
 
 
 def characterLabel(character: CharacterCount) -> str:
@@ -587,85 +525,3 @@ def _participantValues(participant: Participant) -> tuple[str, ...]:
         formatParty(participant.pre_made),
         BOT_MARK if participant.is_bot else "",
     )
-
-
-# ---- 自分の成績のタブの行 ----
-
-
-def _numberTabs(body_font: tkfont.Font) -> tuple[int | str, ...]:
-    """数字の表のタブの位置。列ごとに、呼び名の始まり(左寄せ)と、値の終わり(右寄せ)。"""
-    value_width = body_font.measure(VALUE_SAMPLE)
-    tabs: list[int | str] = []
-    position = 0
-    for index, labels in enumerate(numberColumnLabels()):
-        if index:
-            tabs += [position, "left"]
-        position += max(body_font.measure(label) for label in labels) + LABEL_GAP + value_width
-        tabs += [position, "right"]
-        position += COLUMN_GAP
-    return tuple(tabs)
-
-
-def _columnCells(blocks: tuple[StatBlock, ...]) -> list[NumberCell]:
-    """1列分のセルを上から並べる。まとまりのあいだは1行空ける。"""
-    cells: list[NumberCell] = []
-    for index, block in enumerate(blocks):
-        if index:
-            cells.append(EMPTY_CELL)
-        cells.append(((block.title, (TAG_HEADING,)), ("", ())))
-        cells += [((label, (TAG_LABEL,)), (value, ())) for label, value in block.rows]
-    return cells
-
-
-def _numberLines(columns: tuple[tuple[StatBlock, ...], ...]) -> list[OwnStatsLine]:
-    """数字の表。列ごとにまとまりを上から積み、横に並べる。
-
-    1行は、列ごとに「呼び名(か見出し)、値」をタブでつないだもの。行の終わりの空いたところは削る。
-    """
-    cell_columns = [_columnCells(blocks) for blocks in columns]
-    lines: list[OwnStatsLine] = []
-    for row in range(max(len(cells) for cells in cell_columns)):
-        parts: list[tuple[str, tuple[str, ...]]] = []
-        for cells in cell_columns:
-            parts += cells[row] if row < len(cells) else EMPTY_CELL
-        while parts and not parts[-1][0]:
-            parts.pop()
-        segments: list[tuple[str, tuple[str, ...]]] = []
-        for index, part in enumerate(parts):
-            if index:
-                segments.append(("\t", ()))
-            segments.append(part)
-        lines.append((TAG_NUMBERS, segments))
-    return lines
-
-
-def _buildLine(label: str, body: str) -> OwnStatsLine:
-    return (TAG_BUILD, [(label, (TAG_LABEL,)), ("\t", ()), (body, ())])
-
-
-def _ownStatsLines(view: OwnStatsView | None) -> list[OwnStatsLine]:
-    """自分の成績のタブに出す行。成績がなければ、そう書いた1行。"""
-    if view is None:
-        return [("", [(NO_STATS_MESSAGE, ())])]
-    build = view.build
-    lines = _numberLines(view.columns)
-    lines.append(("", []))
-    lines.append((TAG_BUILD, [(BUILD_TITLE, (TAG_HEADING,))]))
-    lines.append(_buildLine("武器", build.weapon))
-    lines.append(_buildLine("戦術スキル", build.tactical))
-    for index, (slot, name) in enumerate(build.equipment):
-        lines.append(
-            (
-                TAG_EQUIPMENT,
-                [
-                    ("装備" if index == 0 else "", (TAG_LABEL,)),
-                    ("\t", ()),
-                    (slot, (TAG_LABEL,)),
-                    ("\t", ()),
-                    (name, ()),
-                ],
-            )
-        )
-    lines.append(_buildLine("特性", build.traits))
-    lines.append(_buildLine("スキル", build.skills))
-    return lines

@@ -3,6 +3,7 @@
 「同期」と「最新の情報を取得」の、始めるところから終わるところまでを受け持つ。
 
 - 同期は別のスレッド(sync_worker.py)で行う。進捗は after() でキューを読み、下段に出す。
+  文は sync_text.py で作る。
 - 同期のロックは、始める前に画面のスレッドで取り、同期のスレッドに渡す。
 - ボタンを押せるようにするか、終わった後に何を読み直すかは、画面(app.py)が決める。
 """
@@ -24,21 +25,14 @@ from er_encounter_search.config import (
     resolveApiKey,
 )
 from er_encounter_search.core.encounter_sync import EncounterProgress
-from er_encounter_search.core.game_names import NAMES_UPDATED, DownloadSession
+from er_encounter_search.core.game_names import DownloadSession
 from er_encounter_search.core.my_games_sync import MyGamesProgress
 from er_encounter_search.core.sync_all import (
-    STEP_COUNT,
     STEP_ENCOUNTERS,
-    STEP_GAME_NAMES,
-    STEP_MY_GAMES,
     GameNamesOutcome,
-    SyncAllResult,
     SyncStepStarted,
     describeSyncError,
-    describeUnreadable,
 )
-from er_encounter_search.display import formatDuration
-from er_encounter_search.domain import API_HISTORY_DAYS
 from er_encounter_search.gui.data_session import DataSession
 from er_encounter_search.gui.sync_worker import (
     SyncFailed,
@@ -48,24 +42,20 @@ from er_encounter_search.gui.sync_worker import (
     makeSyncJob,
 )
 from er_encounter_search.store.sync_lock import SyncLockedError, acquireSyncLock
+from er_encounter_search.sync_text import (
+    CANCELLING_STATUS,
+    closingStatus,
+    detailProgressStatus,
+    failedStatus,
+    gameNamesNote,
+    myGamesProgressStatus,
+    resultStatus,
+    startStatus,
+    stepStatus,
+)
 
 POLL_INTERVAL_MS = 100
 PROGRESS_ANIMATION_MS = 15
-
-STEP_LABELS = {
-    STEP_GAME_NAMES: "名前(キャラクター、アイテムなど)を確認しています",
-    STEP_ENCOUNTERS: "試合詳細を取得しています",
-}
-# 手順2は、押したボタンで読み方が違う({全体か: 文})
-MY_GAMES_STEP_LABELS = {
-    True: f"自分の試合一覧を、直近{API_HISTORY_DAYS}日分すべて読み直しています",
-    False: "自分の試合一覧の、新しい分を取得しています",
-}
-# 状態の欄で使う、押したボタンの操作の名前とボタンの名前({全体か: (操作, ボタン)})
-SYNC_ACTIONS = {
-    True: ("同期", "同期"),
-    False: ("最新の情報の取得", "最新の情報を取得"),
-}
 
 # CLI の文面(sync_all.NICKNAME_MISSING_MESSAGE)はコマンドを案内するので、画面では「設定」を案内する
 NICKNAME_MISSING_MESSAGE = "「自分のニックネーム」が未設定です。「設定」で設定してください"
@@ -187,7 +177,7 @@ class SyncController:
         self._worker = worker
         self._cancel_button.configure(state="normal")
         self._startIndeterminate()
-        self._set_status("同期を始めます" if full else "最新の情報を取得します")
+        self._set_status(startStatus(full))
         self._poll_after_id = self._root.after(POLL_INTERVAL_MS, self._poll)
         return True
 
@@ -196,10 +186,7 @@ class SyncController:
             return
         self._worker.cancel()
         self._cancel_button.configure(state="disabled")
-        self._set_status(
-            "キャンセルしています。区切りのよいところで止まります"
-            "(通信の応答を待っているときは、少しかかります)"
-        )
+        self._set_status(CANCELLING_STATUS)
 
     def cancelForClose(self) -> None:
         """ウィンドウを閉じるために止める。止まったら on_finished を呼ぶ。"""
@@ -207,11 +194,7 @@ class SyncController:
             return
         self._worker.cancel()
         self._cancel_button.configure(state="disabled")
-        action, _button = SYNC_ACTIONS[self._full]
-        self._set_status(
-            f"{action}を止めています。止まったらウィンドウを閉じます"
-            "(もう一度閉じると、待たずに閉じます)"
-        )
+        self._set_status(closingStatus(self._full))
 
     def stopPolling(self) -> None:
         """進捗を読むのをやめる(ウィンドウを閉じるとき)。"""
@@ -252,45 +235,27 @@ class SyncController:
     def handleMessage(self, message: WorkerMessage) -> None:
         match message:
             case SyncStepStarted():
-                if message.index == STEP_MY_GAMES:
-                    label = MY_GAMES_STEP_LABELS[self._full]
-                else:
-                    label = STEP_LABELS.get(message.index, message.title)
                 if message.index == STEP_ENCOUNTERS:
                     self._stopIndeterminate()
                     self._progress.configure(value=0, maximum=1)
                 else:
                     self._startIndeterminate()
-                self._showProgress(f"[{message.index}/{message.total}] {label}")
+                self._showProgress(stepStatus(message, self._full))
             case GameNamesOutcome():
-                # 失敗したとき(戦術スキルだけの失敗を含む)と、名前を取り直したとき
-                # (ゲームの更新の後など)だけ、最後に出す
-                if message.has_warning or message.status == NAMES_UPDATED:
-                    self._notes.append(message.describe())
+                note = gameNamesNote(message)
+                if note is not None:
+                    self._notes.append(note)
                 # 名前は手順1で保存済みなので、同期の途中でも案内を消す(検索でも名前が出る)
                 self._on_names_ready()
             case MyGamesProgress():
-                filled = (
-                    f"、成績を埋めた試合 {message.stats_filled} 件" if message.stats_filled else ""
-                )
-                self._showProgress(
-                    f"[{STEP_MY_GAMES}/{STEP_COUNT}] 自分の試合一覧: "
-                    f"{message.pages_read} ページ目まで読みました"
-                    f"(新規 {message.new_count} 件{filled})"
-                )
+                self._showProgress(myGamesProgressStatus(message))
             case EncounterProgress():
                 self._progress.configure(maximum=message.total, value=message.done)
-                remaining = (message.total - message.done) / self._rate_per_sec
-                suffix = f"、残り{formatDuration(remaining)}" if remaining > 0 else ""
-                self._showProgress(
-                    f"[{STEP_ENCOUNTERS}/{STEP_COUNT}] 試合詳細: "
-                    f"{message.done} / {message.total} 件{suffix}"
-                )
+                self._showProgress(detailProgressStatus(message, self._rate_per_sec))
             case SyncFinished():
-                self._finish(self._describeResult(message.result))
+                self._finish(resultStatus(message.result, self._full, self._notes))
             case SyncFailed():
-                action, _button = SYNC_ACTIONS[self._full]
-                self._finish(f"{action}を中断しました。{message.message}", error=True)
+                self._finish(failedStatus(message.message, self._full), error=True)
             case _:
                 # 手順ごとの結果(MyGamesSyncResult など)は、SyncFinished の結果にも入っている
                 pass
@@ -321,45 +286,3 @@ class SyncController:
         self._progress.configure(value=0)
         self._cancel_button.configure(state="disabled")
         self._on_finished(text, error)
-
-    def _describeResult(self, result: SyncAllResult) -> str:
-        action, button = SYNC_ACTIONS[self._full]
-        if result.cancelled:
-            lines = [
-                f"{action}をキャンセルしました。もう一度「{button}」を押すと、"
-                "続きから取得します(取得済みの分は保存済み)"
-            ]
-        else:
-            lines = ["同期が終わりました" if self._full else "最新の情報を取得しました"]
-        details: list[str] = []
-        my_games = result.my_games
-        if my_games is not None:
-            restored = (
-                f"(うち削除した範囲から {my_games.restored_count} 件)"
-                if my_games.restored_count
-                else ""
-            )
-            details.append(f"自分の試合: 新規 {len(my_games.new_game_ids)} 件{restored}")
-            if my_games.stats_filled:
-                details.append(f"成績を埋めた試合: {my_games.stats_filled} 件")
-        encounters = result.encounters
-        if encounters is not None:
-            if encounters.total == 0:
-                details.append("新しく取得する試合詳細はありません")
-            else:
-                details.append(
-                    f"試合詳細: 確定 {encounters.completed} 件、保留 {encounters.pending} 件、"
-                    f"失敗 {encounters.failed} 件"
-                )
-        if details:
-            lines.append("、".join(details))
-        if encounters is not None and encounters.pending:
-            lines.append("保留は進行中の試合です。次回の同期で取り直します")
-        unreadable = describeUnreadable(
-            my_games.unreadable_count if my_games is not None else 0,
-            encounters.unreadable_count if encounters is not None else 0,
-        )
-        if unreadable is not None:
-            lines.append(unreadable)
-        lines.extend(self._notes)
-        return "\n".join(lines)

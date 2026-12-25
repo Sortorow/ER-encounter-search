@@ -44,7 +44,6 @@ from er_encounter_search.core.data_deletion import (
     previewDeletion,
 )
 from er_encounter_search.core.encounter_sync import (
-    DETAIL_MAX_ATTEMPTS,
     EncounterProgress,
     EncounterSyncResult,
 )
@@ -61,7 +60,6 @@ from er_encounter_search.core.sync_all import (
     SyncEvent,
     SyncStepStarted,
     describeSyncError,
-    describeUnreadable,
     logStoppedError,
     syncAll,
 )
@@ -73,7 +71,6 @@ from er_encounter_search.display import (
     describeStaleSync,
     formatCharacter,
     formatDtm,
-    formatDuration,
     formatMode,
     formatParty,
     formatRank,
@@ -85,6 +82,14 @@ from er_encounter_search.store import game_repo, meta_repo, name_repo, participa
 from er_encounter_search.store.db import SchemaVersionError, openDb
 from er_encounter_search.store.participant_repo import EncounterDetail, PlayerSummary
 from er_encounter_search.store.sync_lock import SyncLockedError, acquireSyncLock
+from er_encounter_search.sync_text import (
+    detailProgressLines,
+    detailResultLines,
+    gameNamesLines,
+    myGamesProgressLines,
+    myGamesResultLines,
+    stepLines,
+)
 from er_encounter_search.text_table import formatTable
 from er_encounter_search.time_util import nowDatetime
 
@@ -95,8 +100,6 @@ EXIT_CONFIG_ERROR = 2
 EXIT_SYNC_LOCKED = 3
 EXIT_INTERRUPTED = 130
 
-# 試合詳細の進捗を表示する間隔(件数)
-DETAIL_PROGRESS_INTERVAL = 10
 # search で表示する人数の既定値
 DEFAULT_SEARCH_LIMIT = 20
 
@@ -156,62 +159,6 @@ def loadSyncConfig() -> tuple[AppConfig, str] | None:
     return config, config.my_nickname
 
 
-def printMyGamesProgress(progress: MyGamesProgress) -> None:
-    filled = f"、成績を埋めた試合 {progress.stats_filled} 件" if progress.stats_filled else ""
-    print(
-        f"  {progress.pages_read} ページ目まで読みました"
-        f"(試合 {progress.rows_read} 件、新規 {progress.new_count} 件{filled})"
-    )
-
-
-def printMyGamesResult(conn: sqlite3.Connection, result: MyGamesSyncResult) -> None:
-    print(
-        f"自分の試合一覧: 新規 {len(result.new_game_ids)} 件、"
-        f"保存済みの合計 {game_repo.countMyGames(conn)} 件"
-    )
-    if result.restored_count:
-        print(f"  削除した範囲の試合 {result.restored_count} 件を取り直しました(新規に含みます)")
-    if result.stats_filled:
-        print(f"  すでにある試合 {result.stats_filled} 件に、自分の成績を埋めました")
-    printUnreadable(result.unreadable_count, 0)
-    if not result.backfill_done:
-        print("試合一覧をまだ最後まで読めていません。もう一度実行してください")
-
-
-def printUnreadable(games: int, participants: int) -> None:
-    message = describeUnreadable(games, participants)
-    if message is not None:
-        print(f"  {message}")
-
-
-def printDetailProgress(progress: EncounterProgress, rate_per_sec: float) -> None:
-    if progress.done == 1:
-        estimate = formatDuration(progress.total / rate_per_sec)
-        print(f"  対象 {progress.total} 件({estimate})。Ctrl+C で中断できます")
-    if progress.done % DETAIL_PROGRESS_INTERVAL == 0 or progress.done == progress.total:
-        remaining = (progress.total - progress.done) / rate_per_sec
-        suffix = f"、残り{formatDuration(remaining)}" if remaining > 0 else ""
-        print(f"  {progress.done} / {progress.total} 件{suffix}")
-
-
-def printEncounterResult(conn: sqlite3.Connection, result: EncounterSyncResult) -> None:
-    if result.total == 0:
-        print("  新しく取得する試合詳細はありません")
-    print(
-        f"試合詳細: 確定 {result.completed} 件、保留 {result.pending} 件、"
-        f"失敗 {result.failed} 件。"
-        f"保存済みの参加者は延べ {participant_repo.countEncounters(conn)} 人"
-    )
-    if result.pending:
-        print("  保留は進行中の試合です。次回の同期で取り直します")
-    if result.failed:
-        print(
-            "  失敗した試合は、次回以降の同期で取り直します"
-            f"({DETAIL_MAX_ATTEMPTS}回失敗したものは、sync のときだけ取り直します)"
-        )
-    printUnreadable(0, result.unreadable_count)
-
-
 def runSyncMyGames(args: argparse.Namespace) -> int:
     loaded = loadSyncConfig()
     if loaded is None:
@@ -227,8 +174,8 @@ def runSyncMyGames(args: argparse.Namespace) -> int:
         conn = openDb(db_path)
         try:
             # 差分だけを読む(削除した範囲は取り直さない)。全体を読み直すのは sync
-            result = syncMyGames(client, conn, my_nickname, on_progress=printMyGamesProgress)
-            printMyGamesResult(conn, result)
+            print_event = makeSyncPrinter(conn, config.rate_per_sec)
+            print_event(syncMyGames(client, conn, my_nickname, on_progress=print_event))
         finally:
             conn.close()
     return EXIT_OK
@@ -269,23 +216,27 @@ def runSync(args: argparse.Namespace) -> int:
 
 
 def makeSyncPrinter(conn: sqlite3.Connection, rate_per_sec: float) -> Callable[[SyncEvent], None]:
-    """同期の進捗を端末に表示する関数を作る。"""
+    """同期の進捗と結果を端末に表示する関数を作る。文は sync_text.py で作る。"""
 
-    def printEvent(event: SyncEvent) -> None:
+    def eventLines(event: SyncEvent) -> list[str]:
         match event:
             case SyncStepStarted():
-                print(f"[{event.index}/{event.total}] {event.title}")
+                return stepLines(event)
             case GameNamesOutcome():
-                # 失敗は警告として、手順の中の行と同じく字下げする
-                print(f"  {event.describe()}" if event.has_warning else event.describe())
+                return gameNamesLines(event)
             case MyGamesProgress():
-                printMyGamesProgress(event)
+                return myGamesProgressLines(event)
             case MyGamesSyncResult():
-                printMyGamesResult(conn, event)
+                return myGamesResultLines(event, saved_games=game_repo.countMyGames(conn))
             case EncounterProgress():
-                printDetailProgress(event, rate_per_sec)
+                return detailProgressLines(event, rate_per_sec)
             case EncounterSyncResult():
-                printEncounterResult(conn, event)
+                saved_participants = participant_repo.countEncounters(conn)
+                return detailResultLines(event, saved_participants=saved_participants)
+
+    def printEvent(event: SyncEvent) -> None:
+        for line in eventLines(event):
+            print(line)
 
     return printEvent
 
