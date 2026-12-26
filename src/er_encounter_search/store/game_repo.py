@@ -12,7 +12,6 @@ from typing import Any
 
 from er_encounter_search.api import own_stats
 from er_encounter_search.api.models import UserGameRow
-from er_encounter_search.store.account_repo import FIRST_ACCOUNT_ID
 from er_encounter_search.store.db import toJson
 from er_encounter_search.store.game_filter import GameFilter, whereClause
 from er_encounter_search.store.name_repo import joinCharacterName
@@ -24,6 +23,9 @@ DETAIL_COMPLETE = "complete"
 DETAIL_FAILED = "failed"
 # detail_attempts は失敗した回数。complete の試合でこの値なら、参加者の一部の行を読めなかった印
 DETAIL_ATTEMPTS_PARTIAL = -1
+# 取得済みの試合に、あとからアカウントを足したが、参加者の中にその人の行がない印(その行を
+# 読めていなかったとき)。次の同期で1回だけ取り直す
+DETAIL_ATTEMPTS_SEAT_MISSING = -2
 
 
 @dataclass(frozen=True)
@@ -32,7 +34,7 @@ class DetailTarget:
 
     game_id: int
     start_dtm: str
-    # 取得済みだが、参加者の一部を読めなかったので取り直す試合か
+    # 取得済みだが、参加者の一部を読めなかったなどの理由で取り直す試合か
     is_partial: bool = False
 
 
@@ -167,9 +169,7 @@ def _selectGames(
     )
 
 
-def findMyGame(
-    conn: sqlite3.Connection, game_id: int, account_id: int = FIRST_ACCOUNT_ID
-) -> GameListItem | None:
+def findMyGame(conn: sqlite3.Connection, game_id: int, *, account_id: int) -> GameListItem | None:
     """その試合が自分の試合にあれば返す(検索のタブから移るときに使う)。"""
     row = conn.execute(
         f"""
@@ -339,31 +339,36 @@ def _toGameListItem(row: sqlite3.Row) -> GameListItem:
 # ---- 件数と削除 ----
 
 
-def countMyGames(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT COUNT(*) AS n FROM games").fetchone()["n"]
+def countMyGames(conn: sqlite3.Connection, *, account_id: int) -> int:
+    """そのアカウントの試合の数。"""
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM account_games WHERE account_id = ?", (account_id,)
+    ).fetchone()
+    return row["n"]
 
 
 def summarizeGames(
     conn: sqlite3.Connection, game_filter: GameFilter, *, older_than: str
 ) -> GameRangeSummary:
-    """条件に合う試合と、その参加者を数える。"""
+    """条件に合う試合と、その参加者を数える。2つのアカウントが同じ試合にいても、1試合と数える。"""
     conditions, params = game_filter.toSql()
-    where = whereClause(conditions)
+    targets = f"SELECT a.game_id FROM {_MY_GAMES} {whereClause(conditions)}"
     games = conn.execute(
         f"""
         SELECT COUNT(*) AS games,
-               COALESCE(SUM(unixepoch(g.start_dtm) < unixepoch(:older_than)), 0) AS older
-        FROM {_MY_GAMES}
-        {where}
+               COALESCE(SUM(unixepoch(start_dtm) < unixepoch(:older_than)), 0) AS older
+        FROM games WHERE game_id IN ({targets})
         """,
         params | {"older_than": older_than},
     ).fetchone()
     encounters = conn.execute(
         f"""
         SELECT COUNT(*) AS rows, COUNT(DISTINCT n.nickname) AS players
-        FROM {_MY_GAMES}
-          JOIN participant_names n ON n.game_id = a.game_id AND n.seat != a.seat
-        {where}
+        FROM participant_names n
+        WHERE n.game_id IN ({targets})
+          AND NOT EXISTS (
+            SELECT 1 FROM account_games mine WHERE mine.game_id = n.game_id AND mine.seat = n.seat
+          )
         """,
         params,
     ).fetchone()
@@ -375,8 +380,22 @@ def summarizeGames(
     )
 
 
+def countSharedGames(conn: sqlite3.Connection, *, account_id: int) -> int:
+    """そのアカウントの試合のうち、ほかのアカウントも出ていた試合の数。"""
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS n FROM account_games a
+        WHERE a.account_id = ? AND EXISTS (
+          SELECT 1 FROM account_games b WHERE b.game_id = a.game_id AND b.account_id != a.account_id
+        )
+        """,
+        (account_id,),
+    ).fetchone()
+    return row["n"]
+
+
 def deleteMyGames(conn: sqlite3.Connection, game_filter: GameFilter) -> int:
-    """条件に合う試合を消し、消した数を返す。
+    """条件に合う試合を、どのアカウントから見た分も含めて消し、消した数を返す。
 
     アカウントから見た試合、自分の成績、参加者は、外部キーの ON DELETE CASCADE で一緒に消える。
     トランザクションは呼び出し側で張る。
@@ -386,13 +405,20 @@ def deleteMyGames(conn: sqlite3.Connection, game_filter: GameFilter) -> int:
     return conn.execute(f"DELETE FROM games WHERE game_id IN ({targets})", params).rowcount
 
 
+def deleteGamesWithoutAccount(conn: sqlite3.Connection) -> int:
+    """どのアカウントのものでもなくなった試合を消し、消した数を返す(アカウントを消した後)。"""
+    return conn.execute(
+        "DELETE FROM games WHERE game_id NOT IN (SELECT game_id FROM account_games)"
+    ).rowcount
+
+
 # ---- 試合の保存 ----
 
 
 def findExistingGameIds(
-    conn: sqlite3.Connection, game_ids: Iterable[int], account_id: int = FIRST_ACCOUNT_ID
+    conn: sqlite3.Connection, game_ids: Iterable[int], *, account_id: int
 ) -> set[int]:
-    """指定した game_id のうち、すでに自分の試合にあるものを返す。"""
+    """指定した game_id のうち、すでにそのアカウントの試合にあるものを返す。"""
     ids = list(set(game_ids))
     if not ids:
         return set()
@@ -408,11 +434,13 @@ def insertMyGames(
     conn: sqlite3.Connection,
     rows: Iterable[UserGameRow],
     fetched_at: str,
-    account_id: int = FIRST_ACCOUNT_ID,
+    *,
+    account_id: int,
 ) -> list[int]:
     """自分の試合の行を保存し、新しく追加した game_id を返す。
 
-    既存の行は更新しない(detail_status などを上書きしないため)。
+    既存の行は更新しない(detail_status などを上書きしないため)。ほかのアカウントの同期で参加者を
+    取得済みの試合なら、その中から自分の行を探す。
     """
     inserted: list[int] = []
     for row in rows:
@@ -450,14 +478,38 @@ def insertMyGames(
         )
         if cursor.rowcount == 1:
             inserted.append(row.game_id)
+            _findMySeat(conn, row.game_id, account_id)
     return inserted
+
+
+def _findMySeat(conn: sqlite3.Connection, game_id: int, account_id: int) -> None:
+    """参加者を取得済みの試合なら、自分の行の番号を覚える。見つからなければ、取り直す印を付ける。"""
+    game = conn.execute("SELECT detail_status FROM games WHERE game_id = ?", (game_id,)).fetchone()
+    if game["detail_status"] != DETAIL_COMPLETE:
+        return
+    row = conn.execute(
+        """
+        UPDATE account_games SET seat = (
+          SELECT MIN(n.seat) FROM participant_names n
+          WHERE n.game_id = account_games.game_id AND n.nickname = account_games.nickname
+        )
+        WHERE account_id = ? AND game_id = ?
+        RETURNING seat
+        """,
+        (account_id, game_id),
+    ).fetchone()
+    if row["seat"] is None:
+        conn.execute(
+            "UPDATE games SET detail_attempts = ? WHERE game_id = ?",
+            (DETAIL_ATTEMPTS_SEAT_MISSING, game_id),
+        )
 
 
 # ---- 自分の成績の保存 ----
 
 
 def findGameIdsWithCurrentStats(
-    conn: sqlite3.Connection, game_ids: Iterable[int], account_id: int = FIRST_ACCOUNT_ID
+    conn: sqlite3.Connection, game_ids: Iterable[int], *, account_id: int
 ) -> set[int]:
     """指定した game_id のうち、成績を今の許可リストの版で保存済みのものを返す。"""
     ids = list(set(game_ids))
@@ -476,7 +528,8 @@ def saveMyGameStats(
     conn: sqlite3.Connection,
     rows: Iterable[UserGameRow],
     fetched_at: str,
-    account_id: int = FIRST_ACCOUNT_ID,
+    *,
+    account_id: int,
 ) -> int:
     """試合の行の成績(own_stats)を保存し、保存した数を返す。
 
@@ -516,7 +569,7 @@ def saveMyGameStats(
 
 
 def loadMyGameStats(
-    conn: sqlite3.Connection, game_id: int, account_id: int = FIRST_ACCOUNT_ID
+    conn: sqlite3.Connection, game_id: int, *, account_id: int
 ) -> dict[str, Any] | None:
     """保存した成績を返す。保存していなければ None。"""
     row = conn.execute(
@@ -543,7 +596,8 @@ def selectDetailTargets(
     """試合詳細を取得する対象を、古い順に返す(PLAN.md 4.2節の手順2)。
 
     対象: モードが target_modes に含まれ、詳細がまだないか保留中、
-    または失敗したが失敗回数が max_attempts 未満の試合。
+    または失敗したが失敗回数が max_attempts 未満の試合。取得済みでも、あとから足したアカウントの行が
+    見つからなかった試合は含める。
     include_partial が True なら、参加者の一部を読めなかった取得済みの試合も含める。
     """
     modes = sorted(set(target_modes))
@@ -557,6 +611,7 @@ def selectDetailTargets(
         WHERE matching_mode IN ({placeholders})
           AND (detail_status IN (?, ?)
                OR (detail_status = ? AND detail_attempts < ?)
+               OR (detail_status = ? AND detail_attempts = ?)
                OR (? AND detail_status = ? AND detail_attempts = ?))
         ORDER BY unixepoch(start_dtm), game_id
         """,
@@ -567,6 +622,8 @@ def selectDetailTargets(
             DETAIL_PENDING,
             DETAIL_FAILED,
             max_attempts,
+            DETAIL_COMPLETE,
+            DETAIL_ATTEMPTS_SEAT_MISSING,
             include_partial,
             DETAIL_COMPLETE,
             DETAIL_ATTEMPTS_PARTIAL,
@@ -594,6 +651,14 @@ def setDetailComplete(conn: sqlite3.Connection, game_id: int, *, partial: bool) 
         WHERE game_id = ?
         """,
         (DETAIL_COMPLETE, partial, DETAIL_ATTEMPTS_PARTIAL, game_id),
+    )
+
+
+def giveUpFindingSeat(conn: sqlite3.Connection, game_id: int) -> None:
+    """自分の行を探すための取り直しに失敗した試合を、一部を読めなかった試合として扱う。"""
+    conn.execute(
+        "UPDATE games SET detail_attempts = ? WHERE game_id = ? AND detail_attempts = ?",
+        (DETAIL_ATTEMPTS_PARTIAL, game_id, DETAIL_ATTEMPTS_SEAT_MISSING),
     )
 
 

@@ -79,10 +79,12 @@ class RankTab:
         parent: ttk.Notebook,
         *,
         get_conn: Callable[[], sqlite3.Connection | None],
+        get_account_id: Callable[[], int],
         now: Callable[[], datetime],
         on_open_game: Callable[[int], None],
     ):
         self._get_conn = get_conn
+        self._get_account_id = get_account_id
         self._now = now
         self._on_open_game = on_open_game
         self._points: list[RpPoint] = []
@@ -97,7 +99,12 @@ class RankTab:
         frame.rowconfigure(2, weight=1)
         frame.rowconfigure(3, weight=1)
 
-        self.filter_bar = bar = FilterBar(frame, now=self._now, on_change=self.refresh)
+        self.filter_bar = bar = FilterBar(
+            frame,
+            get_account_id=self._get_account_id,
+            now=self._now,
+            on_change=self.refresh,
+        )
         bar.frame.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self.period_combo, self.period_var = bar.addPeriod(), bar.period_var
         self.count_var = tk.StringVar()
@@ -153,7 +160,11 @@ class RankTab:
             return ""
         if history.without_rp:
             return NO_RP_MESSAGE
-        return NO_GAMES_MESSAGE if game_repo.countMyGames(conn) == 0 else NO_RANK_GAMES_MESSAGE
+        return (
+            NO_GAMES_MESSAGE
+            if game_repo.countMyGames(conn, account_id=self._get_account_id()) == 0
+            else NO_RANK_GAMES_MESSAGE
+        )
 
     # ---- 表 ----
 

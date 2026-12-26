@@ -21,7 +21,7 @@ from er_encounter_search.display import (
 )
 from er_encounter_search.normalize import normalizeNickname
 from er_encounter_search.store import account_repo, db, game_repo, name_repo, participant_repo
-from game_data import saveOthers
+from game_data import ACCOUNT_ID, saveOthers
 
 NOW = datetime.fromisoformat("2026-12-15T12:00:00+09:00")
 # 試合: (game_id, 開始日時, 参加者)。NOW から見て、5日前、40日前、100日前、200日前
@@ -75,7 +75,7 @@ def addGame(conn, game_id: int, start_dtm: str, nicknames: list[str]) -> None:
         for nickname in nicknames
     ]
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [my_row], "T")
+        game_repo.insertMyGames(conn, [my_row], "T", account_id=ACCOUNT_ID)
         saveOthers(conn, game_id, rows)
 
 
@@ -134,10 +134,10 @@ def testDeleteOlderThanDaysRemovesGamesAndTheirEncounters(conn):
     assert storedGameIds(conn) == {1}
     # 参加者は外部キーで一緒に消える。残った試合の参加者は残る
     assert storedNicknames(conn) == {"Recent01", "Shared"}
-    assert account_repo.loadAccount(conn).deleted_before == "2026-11-15T12:00:00+09:00"
+    assert account_repo.loadAccount(conn, ACCOUNT_ID).deleted_before == "2026-11-15T12:00:00+09:00"
     # 検索にも出なくなる
-    assert searchPlayers(conn, "OldSecret", exclude_bots=True) == []
-    shared = searchPlayers(conn, "Shared", exclude_bots=True)
+    assert searchPlayers(conn, "OldSecret", exclude_bots=True, account_id=None) == []
+    shared = searchPlayers(conn, "Shared", exclude_bots=True, account_id=None)
     assert [(s.nickname, s.enemy_count) for s in shared] == [("Shared", 1)]
 
 
@@ -148,33 +148,35 @@ def testDeleteAllKeepsCharacterNamesAndLastSync(conn):
             {name_repo.KIND_CHARACTER: {1: "ジャッキー"}},
             "https://cdn.example.invalid/v1.txt",
         )
-        account_repo.setAccountValue(conn, "last_sync_at", "2026-12-15T11:00:00+09:00")
-        account_repo.setAccountValue(conn, "list_read_version", "1.1")
+        account_repo.setAccountValue(
+            conn, "last_sync_at", "2026-12-15T11:00:00+09:00", account_id=ACCOUNT_ID
+        )
+        account_repo.setAccountValue(conn, "list_read_version", "1.1", account_id=ACCOUNT_ID)
 
     summary = deleteData(conn, DeletionRange(None), NOW)
 
     assert (summary.game_count, summary.encounter_count) == (4, 7)
-    assert game_repo.countMyGames(conn) == 0
+    assert game_repo.countMyGames(conn, account_id=ACCOUNT_ID) == 0
     assert participant_repo.countEncounters(conn) == 0
     # すべてのときは、今より前を削除した範囲として記録する
-    assert account_repo.loadAccount(conn).deleted_before == "2026-12-15T12:00:00+09:00"
+    assert account_repo.loadAccount(conn, ACCOUNT_ID).deleted_before == "2026-12-15T12:00:00+09:00"
     assert name_repo.countCharacterNames(conn) == 1
-    assert account_repo.loadAccount(conn).last_sync_at == "2026-12-15T11:00:00+09:00"
-    assert account_repo.loadAccount(conn).list_read_version == "1.1"
+    assert account_repo.loadAccount(conn, ACCOUNT_ID).last_sync_at == "2026-12-15T11:00:00+09:00"
+    assert account_repo.loadAccount(conn, ACCOUNT_ID).list_read_version == "1.1"
 
 
 def testDeletedRangeRecordKeepsTheNewestCutoff(conn):
     deleteData(conn, DeletionRange(10), NOW)
-    assert account_repo.loadAccount(conn).deleted_before == "2026-12-05T12:00:00+09:00"
+    assert account_repo.loadAccount(conn, ACCOUNT_ID).deleted_before == "2026-12-05T12:00:00+09:00"
     # 削除した範囲の試合が戻っていた(途中で止めた同期など)ところで、より古い範囲を消しても、
     # 記録は新しいほうのまま(範囲はいつも「ある日時より前」なので、広いほうを残す)
     addGame(conn, 5, "2026-11-01T12:00:00+09:00", ["Restored"])
     summary = deleteData(conn, DeletionRange(30), NOW)
     assert summary.game_count == 1
-    assert account_repo.loadAccount(conn).deleted_before == "2026-12-05T12:00:00+09:00"
+    assert account_repo.loadAccount(conn, ACCOUNT_ID).deleted_before == "2026-12-05T12:00:00+09:00"
     # より新しい範囲を消せば、記録も新しくなる
     deleteData(conn, DeletionRange(1), NOW)
-    assert account_repo.loadAccount(conn).deleted_before == "2026-12-14T12:00:00+09:00"
+    assert account_repo.loadAccount(conn, ACCOUNT_ID).deleted_before == "2026-12-14T12:00:00+09:00"
 
 
 def testNothingToDeleteChangesNothing(conn):
@@ -182,7 +184,7 @@ def testNothingToDeleteChangesNothing(conn):
     assert summary.game_count == 0
     assert storedGameIds(conn) == {1, 2, 3, 4}
     # 何も消していないので、削除した範囲も記録しない(差分の取得に影響させない)
-    assert account_repo.loadAccount(conn).deleted_before is None
+    assert account_repo.loadAccount(conn, ACCOUNT_ID).deleted_before is None
     assert describeDeletionResult(summary) == "削除する試合はありませんでした"
 
 

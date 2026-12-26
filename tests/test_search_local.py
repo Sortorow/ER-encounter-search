@@ -18,7 +18,7 @@ from er_encounter_search.store.participant_repo import (
     escapeLike,
     listEncounters,
 )
-from game_data import saveOthers
+from game_data import ACCOUNT_ID, saveOthers
 
 # 文字列として比べると順番が逆になる日時(G2 が最も新しいが、文字列では G1 より前)
 G1_START = "2026-12-10T21:00:00+09:00"  # 12:00 UTC
@@ -66,7 +66,7 @@ def addGame(conn, game_id: int, start_dtm: str, rows, *, mode: int = 2, my_rank:
         give_up=0,
     )
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [my_row], "T")
+        game_repo.insertMyGames(conn, [my_row], "T", account_id=ACCOUNT_ID)
         saveOthers(conn, game_id, rows)
 
 
@@ -80,7 +80,7 @@ def names(results) -> list[str]:
 
 
 def search(conn, query: str, exclude_bots: bool = True, **kwargs) -> list[str]:
-    return names(searchPlayers(conn, query, exclude_bots=exclude_bots, **kwargs))
+    return names(searchPlayers(conn, query, exclude_bots=exclude_bots, **kwargs, account_id=None))
 
 
 def testPartialMatchIgnoresWidthCaseAndSpaces(conn):
@@ -115,7 +115,7 @@ def testCountsAndLastMetAreComparedAsTime(conn):
     addGame(conn, 3, G3_START, [enc("Player01", "enemy")])
 
     for query in ("Player01", "play"):  # 完全一致と部分一致の両方
-        [summary] = searchPlayers(conn, query, exclude_bots=True)
+        [summary] = searchPlayers(conn, query, exclude_bots=True, account_id=None)
         assert (summary.ally_count, summary.enemy_count) == (1, 2)
         assert summary.last_met == G2_START
 
@@ -159,7 +159,7 @@ def testExcludeBots(conn):
     assert sorted(search(conn, "x", exclude_bots=True)) == ["xHuman", "xMixed"]
     assert sorted(search(conn, "x", exclude_bots=False)) == ["xBotA", "xBotB", "xHuman", "xMixed"]
     # bot の行だけが除かれ、同じ名前の人間の行は数える
-    [mixed] = searchPlayers(conn, "xMixed", exclude_bots=True)
+    [mixed] = searchPlayers(conn, "xMixed", exclude_bots=True, account_id=None)
     assert (mixed.ally_count, mixed.enemy_count) == (0, 1)
 
 
@@ -175,7 +175,7 @@ def testListEncountersNewestFirstWithDetails(conn):
     addGame(conn, 2, G2_START, [enc("Player01", "enemy")])
     addGame(conn, 3, G3_START, [enc("Player01", "enemy"), enc("Other")])
 
-    details = listEncounters(conn, "Player01", exclude_bots=True)
+    details = listEncounters(conn, "Player01", exclude_bots=True, account_id=None)
     assert [detail.game_id for detail in details] == [2, 1, 3]
     first_game = details[1]
     assert (
@@ -189,13 +189,13 @@ def testListEncountersNewestFirstWithDetails(conn):
         first_game.my_game_rank,
     ) == (G1_START, 3, "ally", 7, 3, 2, 10, 3)
     # 要約から選んだ名前で引くので、完全一致(大文字と小文字も区別する)
-    assert listEncounters(conn, "player01", exclude_bots=True) == []
+    assert listEncounters(conn, "player01", exclude_bots=True, account_id=None) == []
 
 
 def testListEncountersExcludesBots(conn):
     addGame(conn, 1, G1_START, [enc("BotA", ml_bot=True, is_ml_bot=True)])
-    assert listEncounters(conn, "BotA", exclude_bots=True) == []
-    assert len(listEncounters(conn, "BotA", exclude_bots=False)) == 1
+    assert listEncounters(conn, "BotA", exclude_bots=True, account_id=None) == []
+    assert len(listEncounters(conn, "BotA", exclude_bots=False, account_id=None)) == 1
 
 
 def testListEncountersAddsCharacterNameWhenKnown(conn):
@@ -204,7 +204,7 @@ def testListEncountersAddsCharacterNameWhenKnown(conn):
     addGame(conn, 3, G3_START, [enc("Player01", character_num=None)])
 
     # 名前を取得する前は、すべて None(番号はそのまま)
-    details = listEncounters(conn, "Player01", exclude_bots=True)
+    details = listEncounters(conn, "Player01", exclude_bots=True, account_id=None)
     assert [(d.character_num, d.character_name) for d in details] == [
         (93, None),
         (19, None),
@@ -217,7 +217,7 @@ def testListEncountersAddsCharacterNameWhenKnown(conn):
             {name_repo.KIND_CHARACTER: {19: "エマ", 88: "ビヒョン"}},
             "https://a.invalid/1.txt",
         )
-    details = listEncounters(conn, "Player01", exclude_bots=True)
+    details = listEncounters(conn, "Player01", exclude_bots=True, account_id=None)
     # 名前がない番号(新しいキャラクターなど)は None のまま。行は減らない
     assert [(d.character_num, d.character_name) for d in details] == [
         (93, None),
@@ -239,9 +239,9 @@ def testCharacterFilterCountsOnlyThoseGames(conn):
     # ニックネームが空でも、キャラだけで探せる(最後に会った日時の新しい順)
     assert search(conn, "", character_nums=[30]) == ["Ann", "Bob"]
     # 回数と最後に会った日時は、そのキャラを使っていた試合だけのもの
-    [ann] = searchPlayers(conn, "ann", exclude_bots=True, character_nums=[20])
+    [ann] = searchPlayers(conn, "ann", exclude_bots=True, character_nums=[20], account_id=None)
     assert (ann.ally_count, ann.enemy_count, ann.last_met) == (1, 0, G1_START)
-    [ann] = searchPlayers(conn, "ann", exclude_bots=True, character_nums=[30])
+    [ann] = searchPlayers(conn, "ann", exclude_bots=True, character_nums=[30], account_id=None)
     assert (ann.ally_count, ann.enemy_count, ann.last_met) == (0, 2, G2_START)
 
 
@@ -293,13 +293,16 @@ def testListEncounterCharactersByNameThenNumber(conn):
         )
 
     # 参加者が使っていたキャラだけ(60 は出ない)。名前の順、名前がない番号は最後
-    assert listEncounterCharacters(conn, exclude_bots=True) == [
+    assert listEncounterCharacters(conn, exclude_bots=True, account_id=None) == [
         CharacterChoice(30, "アカネ"),
         CharacterChoice(20, "ミジャナ"),
         CharacterChoice(77, "77"),
     ]
     # bot を含めると、bot だけが使っていたキャラも出る
-    assert [choice.label for choice in listEncounterCharacters(conn, exclude_bots=False)] == [
+    assert [
+        choice.label
+        for choice in listEncounterCharacters(conn, exclude_bots=False, account_id=None)
+    ] == [
         "アカネ",
         "カズマ",
         "ミジャナ",

@@ -269,10 +269,12 @@ class StatsTab:
         parent: ttk.Notebook,
         *,
         get_conn: Callable[[], sqlite3.Connection | None],
+        get_account_id: Callable[[], int],
         get_config: Callable[[], AppConfig],
         now: Callable[[], datetime],
     ):
         self._get_conn = get_conn
+        self._get_account_id = get_account_id
         self._get_config = get_config
         self._now = now
         self._table: StatsTable | CountTable | None = None
@@ -286,7 +288,12 @@ class StatsTab:
         frame.rowconfigure(2, weight=1)
 
         # 上: 切り口と絞り込み
-        self.filter_bar = bar = FilterBar(frame, now=self._now, on_change=self.refresh)
+        self.filter_bar = bar = FilterBar(
+            frame,
+            get_account_id=self._get_account_id,
+            now=self._now,
+            on_change=self.refresh,
+        )
         bar.frame.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self.view_var = tk.StringVar(value=DEFAULT_VIEW_FILTER)
         self.view_combo = bar.addCombo(
@@ -457,7 +464,10 @@ class StatsTab:
 
     def _describeEmpty(self, table: StatsTable | CountTable) -> str:
         conn = self._get_conn()
-        if conn is not None and game_repo.countMyGames(conn) == 0:
+        if (
+            conn is not None
+            and game_repo.countMyGames(conn, account_id=self._get_account_id()) == 0
+        ):
             return NO_GAMES_MESSAGE
         return (
             NO_STATS_GAMES_MESSAGE if isinstance(table, CountTable) else NO_MATCHING_GAMES_MESSAGE

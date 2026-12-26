@@ -20,7 +20,7 @@ from er_encounter_search.store.game_repo import (
     listMyCharacters,
     listMyGames,
 )
-from game_data import MY_NICKNAME, addGame, player
+from game_data import ACCOUNT_ID, MY_NICKNAME, addGame, player
 
 TARGET_MODES = (2, 3)
 
@@ -50,7 +50,7 @@ def testListIsNewestFirstComparedAsTimes(conn):
     addGame(conn, 3, G3_START)
 
     # 文字列の順ではなく、時刻の順(G2、G1、G3)
-    assert gameIds(listMyGames(conn, GameFilter())) == [2, 1, 3]
+    assert gameIds(listMyGames(conn, GameFilter(account_id=ACCOUNT_ID))) == [2, 1, 3]
 
 
 def testListFiltersByMode(conn):
@@ -58,11 +58,17 @@ def testListFiltersByMode(conn):
     addGame(conn, 2, mode=3)
     addGame(conn, 3, mode=6)
 
-    assert sorted(gameIds(listMyGames(conn, GameFilter(modes=(2, 3), since=None)))) == [1, 2]
-    assert gameIds(listMyGames(conn, GameFilter(modes=(3,), since=None))) == [2]
-    assert gameIds(listMyGames(conn, GameFilter(modes=(6,), since=None))) == [3]
-    assert sorted(gameIds(listMyGames(conn, GameFilter()))) == [1, 2, 3]
-    assert listMyGames(conn, GameFilter(modes=(), since=None)) == []
+    assert sorted(
+        gameIds(listMyGames(conn, GameFilter(modes=(2, 3), since=None, account_id=ACCOUNT_ID)))
+    ) == [1, 2]
+    assert gameIds(
+        listMyGames(conn, GameFilter(modes=(3,), since=None, account_id=ACCOUNT_ID))
+    ) == [2]
+    assert gameIds(
+        listMyGames(conn, GameFilter(modes=(6,), since=None, account_id=ACCOUNT_ID))
+    ) == [3]
+    assert sorted(gameIds(listMyGames(conn, GameFilter(account_id=ACCOUNT_ID)))) == [1, 2, 3]
+    assert listMyGames(conn, GameFilter(modes=(), since=None, account_id=ACCOUNT_ID)) == []
 
 
 def testListFiltersBySinceIncludingTheBoundary(conn):
@@ -72,7 +78,9 @@ def testListFiltersBySinceIncludingTheBoundary(conn):
 
     # 境目は、オフセットが違っても同じ時刻なら含める
     since = "2026-12-08T03:00:00+00:00"
-    assert gameIds(listMyGames(conn, GameFilter(modes=None, since=since))) == [3, 2]
+    assert gameIds(
+        listMyGames(conn, GameFilter(modes=None, since=since, account_id=ACCOUNT_ID))
+    ) == [3, 2]
 
 
 def testListShowsMyCharacterNameWhenKnown(conn):
@@ -83,7 +91,7 @@ def testListShowsMyCharacterNameWhenKnown(conn):
             conn, {name_repo.KIND_CHARACTER: {10: "ビヒョン"}}, "/l10n/x.txt"
         )
 
-    games = {game.game_id: game for game in listMyGames(conn, GameFilter())}
+    games = {game.game_id: game for game in listMyGames(conn, GameFilter(account_id=ACCOUNT_ID))}
     assert games[1].my_character_name == "ビヒョン"
     # 名前を取得していない番号は None(画面では番号を出す)
     assert games[2].my_character_name is None
@@ -97,7 +105,7 @@ def testListFiltersByCharacterAndRank(conn):
     addGame(conn, 4, G3_START, my_character=10, my_rank=None)
 
     def ids(**filters) -> list[int]:
-        return sorted(gameIds(listMyGames(conn, GameFilter(**filters))))
+        return sorted(gameIds(listMyGames(conn, GameFilter(**filters, account_id=ACCOUNT_ID))))
 
     assert ids(character_num=10) == [1, 2, 4]
     assert ids(character_num=12) == []
@@ -118,29 +126,29 @@ def testMyCharactersAreOrderedByGames(conn):
         name_repo.replaceGameNames(conn, {name_repo.KIND_CHARACTER: {11: "キャラB"}}, "/l10n/x.txt")
 
     # 試合の多い順。同じ数なら番号の順。名前を取得していない番号は None
-    assert listMyCharacters(conn, GameFilter()) == [
+    assert listMyCharacters(conn, GameFilter(account_id=ACCOUNT_ID)) == [
         CharacterCount(11, "キャラB", 3),
         CharacterCount(12, None, 2),
         CharacterCount(10, None, 1),
     ]
     since = "2026-12-01T00:00:00+09:00"
-    assert listMyCharacters(conn, GameFilter(modes=(2, 3), since=since)) == [
+    assert listMyCharacters(conn, GameFilter(modes=(2, 3), since=since, account_id=ACCOUNT_ID)) == [
         CharacterCount(12, None, 2),
         CharacterCount(11, "キャラB", 1),
     ]
-    assert listMyCharacters(conn, GameFilter(modes=(6,), since=None)) == [
+    assert listMyCharacters(conn, GameFilter(modes=(6,), since=None, account_id=ACCOUNT_ID)) == [
         CharacterCount(10, None, 1)
     ]
-    assert listMyCharacters(conn, GameFilter(modes=(), since=None)) == []
+    assert listMyCharacters(conn, GameFilter(modes=(), since=None, account_id=ACCOUNT_ID)) == []
 
 
 def testFindMyGame(conn):
     addGame(conn, 5, my_rank=2)
 
-    found = findMyGame(conn, 5)
+    found = findMyGame(conn, 5, account_id=ACCOUNT_ID)
     assert found is not None
     assert found.my_game_rank == 2
-    assert findMyGame(conn, 6) is None
+    assert findMyGame(conn, 6, account_id=ACCOUNT_ID) is None
 
 
 # ---- 参加者 ----
@@ -160,7 +168,7 @@ def testParticipantsIncludeMeAndAreInRankOrder(conn):
         ],
     )
 
-    participants = listParticipants(conn, 1)
+    participants = listParticipants(conn, 1, account_id=ACCOUNT_ID)
     assert [(p.nickname, p.relation, p.game_rank) for p in participants] == [
         ("Enemy1", "enemy", 1),
         # 同じ順位(同じチーム)の中は、自分、味方の順。味方どうしは名前の順
@@ -192,7 +200,7 @@ def testParticipantsWithoutRankComeLastGroupedByTeam(conn):
         ],
     )
 
-    assert [p.nickname for p in listParticipants(conn, 1)] == [
+    assert [p.nickname for p in listParticipants(conn, 1, account_id=ACCOUNT_ID)] == [
         "Winner",
         MY_NICKNAME,
         "Mate",
@@ -214,7 +222,7 @@ def testParticipantsMarkBotsEvenWhenOnlyOneFlagIsSet(conn):
         ],
     )
 
-    bots = {p.nickname: p.is_bot for p in listParticipants(conn, 1)}
+    bots = {p.nickname: p.is_bot for p in listParticipants(conn, 1, account_id=ACCOUNT_ID)}
     # bot も除かずに出す(印を付ける)。値がない行は bot ではないとみなす
     assert bots == {
         "Human": False,
@@ -232,18 +240,18 @@ def testParticipantsShowCharacterNames(conn):
             conn, {name_repo.KIND_CHARACTER: {10: "ビヒョン", 20: "アヤ"}}, "/l10n/x.txt"
         )
 
-    names = {p.nickname: p.character_name for p in listParticipants(conn, 1)}
+    names = {p.nickname: p.character_name for p in listParticipants(conn, 1, account_id=ACCOUNT_ID)}
     assert names == {"P": "アヤ", MY_NICKNAME: "ビヒョン"}
 
 
 def testParticipantsOfUnknownGameAreEmpty(conn):
-    assert listParticipants(conn, 404) == []
+    assert listParticipants(conn, 404, account_id=ACCOUNT_ID) == []
 
 
 def testParticipantsOfGameWithoutDetailsAreOnlyMe(conn):
     addGame(conn, 1)
 
-    assert [p.relation for p in listParticipants(conn, 1)] == [RELATION_SELF]
+    assert [p.relation for p in listParticipants(conn, 1, account_id=ACCOUNT_ID)] == [RELATION_SELF]
 
 
 def testMyPartySizeComesFromSavedStats(conn):
@@ -252,9 +260,9 @@ def testMyPartySizeComesFromSavedStats(conn):
     addGame(conn, 2)  # 成績がない(90日より前の試合など)
     addGame(conn, 3, own_stats={"preMade": 2.5})  # 想定外の形
 
-    assert listParticipants(conn, 1)[0].pre_made == 2
-    assert listParticipants(conn, 2)[0].pre_made is None
-    assert listParticipants(conn, 3)[0].pre_made is None
+    assert listParticipants(conn, 1, account_id=ACCOUNT_ID)[0].pre_made == 2
+    assert listParticipants(conn, 2, account_id=ACCOUNT_ID)[0].pre_made is None
+    assert listParticipants(conn, 3, account_id=ACCOUNT_ID)[0].pre_made is None
 
 
 # ---- 参加者の状態と、出せない理由 ----
@@ -279,7 +287,7 @@ def testMyPartySizeComesFromSavedStats(conn):
 )
 def testStatusAndReason(conn, mode, status, failures, expected, reason_part):
     addGame(conn, 1, mode=mode, status=status, failures=failures)
-    game = findMyGame(conn, 1)
+    game = findMyGame(conn, 1, account_id=ACCOUNT_ID)
     assert game is not None
 
     assert participantStatus(game, TARGET_MODES) == expected
@@ -293,7 +301,7 @@ def testStatusAndReason(conn, mode, status, failures, expected, reason_part):
 
 def testCompletedGameStaysCompleteAfterModeIsRemovedFromTargets(conn):
     addGame(conn, 1, mode=2, participants=[player("P", "enemy", 1, team=2)])
-    game = findMyGame(conn, 1)
+    game = findMyGame(conn, 1, account_id=ACCOUNT_ID)
     assert game is not None
 
     # 対象モードから外しても、取得済みの参加者は出す
@@ -301,6 +309,6 @@ def testCompletedGameStaysCompleteAfterModeIsRemovedFromTargets(conn):
     assert describeMissingParticipants(game, (3,)) is None
     # 未取得の試合は、対象モードから外すと「対象外」になる
     addGame(conn, 2, mode=2)
-    other = findMyGame(conn, 2)
+    other = findMyGame(conn, 2, account_id=ACCOUNT_ID)
     assert other is not None
     assert participantStatus(other, (3,)) == STATUS_NOT_TARGET

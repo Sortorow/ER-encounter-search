@@ -2,11 +2,21 @@
 
 from er_encounter_search.api.models import UserGameRow
 from er_encounter_search.normalize import normalizeNickname
-from er_encounter_search.store import db, game_repo, participant_repo
+from er_encounter_search.store import account_repo, db, game_repo, participant_repo
 
 MY_NICKNAME = "MyPlayer"
+# 新しい DB にはじめからあるアカウント
+ACCOUNT_ID = 1
 # 開始日時を指定しないときの値
 DEFAULT_START = "2026-12-10T21:00:00+09:00"
+
+
+def useAccount(conn, nickname: str, account_id: int = ACCOUNT_ID) -> account_repo.Account:
+    """アカウントの名前を決めて返す。アカウントがなければ足す(番号は、足した順に1から)。"""
+    if account_id not in {account.account_id for account in account_repo.listAccounts(conn)}:
+        assert account_repo.insertAccount(conn, None) == account_id
+    account_repo.setAccountValue(conn, "nickname", nickname, account_id=account_id)
+    return account_repo.loadAccount(conn, account_id)
 
 
 def addGame(
@@ -43,9 +53,9 @@ def addGame(
         own_stats=own_stats,
     )
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [my_row], "T")
+        game_repo.insertMyGames(conn, [my_row], "T", account_id=ACCOUNT_ID)
         if own_stats is not None:
-            game_repo.saveMyGameStats(conn, [my_row], "T")
+            game_repo.saveMyGameStats(conn, [my_row], "T", account_id=ACCOUNT_ID)
         if participants:
             for relation, row in participants:
                 assert relation == ("ally" if row.team_number == my_team else "enemy")

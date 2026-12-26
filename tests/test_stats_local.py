@@ -20,7 +20,7 @@ from er_encounter_search.core.stats_local import (
 )
 from er_encounter_search.store import db, name_repo
 from er_encounter_search.store.game_filter import GameFilter
-from game_data import addGame, player
+from game_data import ACCOUNT_ID, addGame, player
 
 NORMAL_AND_RANK = (2, 3)
 
@@ -162,7 +162,12 @@ def stats(games: int, ranks_sum: int, wins: int, top3: int) -> RankStats:
 
 
 def compute(conn, view, *, modes=NORMAL_AND_RANK, since=None, exclude_bots=True):
-    return computeStats(conn, view, GameFilter(modes=modes, since=since), exclude_bots=exclude_bots)
+    return computeStats(
+        conn,
+        view,
+        GameFilter(modes=modes, since=since, account_id=ACCOUNT_ID),
+        exclude_bots=exclude_bots,
+    )
 
 
 def rowsByKey(table) -> dict:
@@ -288,7 +293,9 @@ def testUnknownViewIsRejected(conn):
     with pytest.raises(ValueError):
         compute(conn, VIEW_KILLED)
     with pytest.raises(ValueError):
-        computeCounts(conn, VIEW_PARTY, GameFilter(modes=NORMAL_AND_RANK, since=None))
+        computeCounts(
+            conn, VIEW_PARTY, GameFilter(modes=NORMAL_AND_RANK, since=None, account_id=ACCOUNT_ID)
+        )
 
 
 # ---- 自分の成績を使う集計(PLAN_STATS.md 4.5節) ----
@@ -359,7 +366,9 @@ def countRows(table) -> dict:
 
 
 def testKilledCharactersCountKillDetails(conn):
-    table = computeCounts(conn, VIEW_KILLED, GameFilter(modes=NORMAL_AND_RANK, since=None))
+    table = computeCounts(
+        conn, VIEW_KILLED, GameFilter(modes=NORMAL_AND_RANK, since=None, account_id=ACCOUNT_ID)
+    )
 
     # 対象: 成績がある G1、G2、G4、G5(順位がなくても数える)。G6 は Cobalt なので数えない
     assert (table.games, table.participant_games) == (4, 3)  # G4 は参加者が未取得
@@ -375,7 +384,9 @@ def testKilledCharactersCountKillDetails(conn):
 
 
 def testKilledByCharactersCountDeathDetails(conn):
-    table = computeCounts(conn, VIEW_KILLED_BY, GameFilter(modes=NORMAL_AND_RANK, since=None))
+    table = computeCounts(
+        conn, VIEW_KILLED_BY, GameFilter(modes=NORMAL_AND_RANK, since=None, account_id=ACCOUNT_ID)
+    )
 
     rows = countRows(table)
     assert [row.key for row in table.rows] == [30, 50, 60]
@@ -385,12 +396,16 @@ def testKilledByCharactersCountDeathDetails(conn):
 
 
 def testCountsUseModeAndSinceFilters(conn):
-    rank_only = computeCounts(conn, VIEW_KILLED, GameFilter(modes=(3,), since=None))
+    rank_only = computeCounts(
+        conn, VIEW_KILLED, GameFilter(modes=(3,), since=None, account_id=ACCOUNT_ID)
+    )
     assert {row.key: row.count for row in rank_only.rows} == {30: 1, 50: 1}
     assert rank_only.games == 1
 
     since = "2026-12-12T00:00:00+09:00"  # G4 と G5 だけ
-    recent = computeCounts(conn, VIEW_KILLED, GameFilter(modes=NORMAL_AND_RANK, since=since))
+    recent = computeCounts(
+        conn, VIEW_KILLED, GameFilter(modes=NORMAL_AND_RANK, since=since, account_id=ACCOUNT_ID)
+    )
     assert {row.key: row.count for row in recent.rows} == {30: 1}
     assert (recent.games, recent.participant_games) == (2, 1)
 
@@ -401,7 +416,9 @@ def testCountsIgnoreUnexpectedDetails(conn):
     addGame(conn, 9, "2026-12-13T22:00:00+09:00", own_stats={"killDetails": [30]})
 
     rows = countRows(
-        computeCounts(conn, VIEW_KILLED, GameFilter(modes=NORMAL_AND_RANK, since=None))
+        computeCounts(
+            conn, VIEW_KILLED, GameFilter(modes=NORMAL_AND_RANK, since=None, account_id=ACCOUNT_ID)
+        )
     )
     assert rows[34].count == 2
     assert not {31, 32, 33} & set(rows)
@@ -411,7 +428,9 @@ def testCountsWithoutParticipantsOrStats():
     connection = db.openDb(":memory:")
     try:
         empty = computeCounts(
-            connection, VIEW_KILLED, GameFilter(modes=NORMAL_AND_RANK, since=None)
+            connection,
+            VIEW_KILLED,
+            GameFilter(modes=NORMAL_AND_RANK, since=None, account_id=ACCOUNT_ID),
         )
         assert (empty.games, empty.rows) == (0, [])
         assert empty.overall == CountRow(None, None, 0, None, 0)
@@ -419,7 +438,9 @@ def testCountsWithoutParticipantsOrStats():
         # 成績はあるが、参加者を取得した試合がない: 敵にいた試合は出せない
         addGame(connection, 1, own_stats={"killDetails": {"30": 1}})
         table = computeCounts(
-            connection, VIEW_KILLED, GameFilter(modes=NORMAL_AND_RANK, since=None)
+            connection,
+            VIEW_KILLED,
+            GameFilter(modes=NORMAL_AND_RANK, since=None, account_id=ACCOUNT_ID),
         )
         assert table.rows[0].appeared is None
         assert table.overall.appeared == 0

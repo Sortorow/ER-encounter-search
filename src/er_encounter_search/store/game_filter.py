@@ -15,7 +15,7 @@ class GameFilter:
     終わりが次の始まりと同じ日時でも、試合が両方に入らないようにするため)。
     """
 
-    account_id: int | None = None  # このアカウントの試合だけ
+    account_id: int | None  # このアカウントの試合だけ。渡し忘れないように、既定値は付けない
     modes: Collection[int] | None = None  # このモードの試合だけ。空なら、どの試合も当てはまらない
     since: str | None = None  # この日時以降に始まった試合だけ
     until: str | None = None  # この日時より前に始まった試合だけ

@@ -18,6 +18,7 @@ from er_encounter_search.config import (
     DataDirMissingError,
     describeApiKeyStatus,
     describeForLog,
+    dropLegacyNickname,
     getAppRoot,
     getConfigPath,
     getDataDir,
@@ -73,7 +74,7 @@ def testOldConfigWithoutExcludeBotsDefaultsToOn(tmp_path):
 def testSaveAndLoadRoundTrip(tmp_path):
     path = tmp_path / "sub" / "config.json"
     config = AppConfig(
-        my_nickname="自分の名前", rate_per_sec=0.5, target_modes=[3], exclude_bots=False
+        legacy_nickname="自分の名前", rate_per_sec=0.5, target_modes=[3], exclude_bots=False
     )
     saveConfig(config, path)
     assert loadConfig(path) == config
@@ -85,7 +86,6 @@ def testSaveAndLoadRoundTrip(tmp_path):
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("my_nickname", 1),
         ("rate_per_sec", 0),
         ("rate_per_sec", "1"),
         ("rate_per_sec", True),
@@ -105,7 +105,6 @@ def testInvalidItemFallsBackToItsDefaultOnly(tmp_path, name, value):
     path = tmp_path / "config.json"
     # 不正な項目のほかは、書いてあるとおりに読む
     others = {
-        "my_nickname": "自分の名前",
         "rate_per_sec": 0.5,
         "target_modes": [3],
         "exclude_bots": False,
@@ -124,9 +123,9 @@ def testInvalidItemFallsBackToItsDefaultOnly(tmp_path, name, value):
 
 
 def testProblemsDoNotContainTheWrittenValue(tmp_path):
-    # ログにも書くため。名前の欄に書いたものが、文に入らないようにする
+    # ログにも書くため。書いてあったものが、文に入らないようにする
     path = tmp_path / "config.json"
-    path.write_text(json.dumps({"my_nickname": ["秘密の名前"]}), encoding="utf-8")
+    path.write_text(json.dumps({"api_key_file": ["秘密の名前"]}), encoding="utf-8")
     problems = loadConfig(path).problems
     assert len(problems) == 1
     assert "秘密の名前" not in problems[0]
@@ -152,19 +151,19 @@ def testBrokenFileIsKeptWhenSaving(tmp_path, content):
     # 読んだだけでは、元のファイルに触らない
     assert path.read_bytes() == content
 
-    saveConfig(AppConfig(my_nickname="自分の名前"), path)
-    assert loadConfig(path).my_nickname == "自分の名前"
+    saveConfig(AppConfig(legacy_nickname="自分の名前"), path)
+    assert loadConfig(path).legacy_nickname == "自分の名前"
     broken = tmp_path / "config.json.broken"
     assert broken.read_bytes() == content
     # 正しいファイルに保存するときは、控えを作り直さない
-    saveConfig(AppConfig(my_nickname="別の名前"), path)
+    saveConfig(AppConfig(legacy_nickname="別の名前"), path)
     assert broken.read_bytes() == content
 
 
 def testUnopenableFileIsAnErrorAndIsNotOverwritten(tmp_path, monkeypatch):
     # 一時的に開けないだけかもしれないので、既定値で始めて上書きしない
     path = tmp_path / "config.json"
-    saveConfig(AppConfig(my_nickname="自分の名前"), path)
+    saveConfig(AppConfig(legacy_nickname="自分の名前"), path)
 
     def failRead(self):
         raise PermissionError(13, "アクセスが拒否されました")
@@ -175,7 +174,7 @@ def testUnopenableFileIsAnErrorAndIsNotOverwritten(tmp_path, monkeypatch):
             loadConfig(path)
         with pytest.raises(OSError):
             saveConfig(AppConfig(), path)
-    assert loadConfig(path).my_nickname == "自分の名前"
+    assert loadConfig(path).legacy_nickname == "自分の名前"
 
 
 def testUnknownItemsSurviveSaving(tmp_path):
@@ -196,12 +195,36 @@ def testUnknownItemsSurviveSaving(tmp_path):
     assert "extras" not in saved and "problems" not in saved
 
 
+def testLegacyNicknameIsReadKeptAndDropped(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(
+        '{"my_nickname": " 自分の名前 ", "rate_per_sec": "fast", "future": 1}', encoding="utf-8"
+    )
+    config = loadConfig(path)
+    assert config.legacy_nickname == "自分の名前"
+    # 名前だけを消す。不正な項目も、知らない項目も、そのまま残す
+    dropLegacyNickname(path)
+    assert json.loads(path.read_text(encoding="utf-8")) == {"rate_per_sec": "fast", "future": 1}
+    dropLegacyNickname(path)
+    dropLegacyNickname(tmp_path / "missing.json")
+    assert not (tmp_path / "missing.json").exists()
+
+
+@pytest.mark.parametrize("value", [1, ["秘密の名前"], None, "  "])
+def testUnusableLegacyNicknameIsIgnored(tmp_path, value):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"my_nickname": value}), encoding="utf-8")
+    config = loadConfig(path)
+    assert config.legacy_nickname is None
+    assert config.problems == ()
+
+
 def testDescribeForLogHidesNameAndPath():
-    text = describeForLog(AppConfig(my_nickname="秘密の名前", api_key_file="D:/me/key.txt"))
+    text = describeForLog(AppConfig(legacy_nickname="秘密の名前", api_key_file="D:/me/key.txt"))
     assert "秘密の名前" not in text and "D:/me" not in text
-    assert "my_nickname=(設定済み)" in text
+    assert "api_key_file=(設定済み)" in text
     assert "rate_per_sec=1、target_modes=Normal、Rank" in text
-    assert "my_nickname=(未設定)" in describeForLog(AppConfig())
+    assert "api_key_file=(未設定)" in describeForLog(AppConfig())
 
 
 def testDefaultDataDirUsesAppdata(tmp_path):
@@ -274,7 +297,7 @@ def testOldDbPathSettingIsRejected(tmp_path):
     # 値が null なら(以前に保存した設定ファイル)、そのまま読む。保存し直すと消える
     path.write_text('{"my_nickname": "Me", "db_path": null}', encoding="utf-8")
     config = loadConfig(path)
-    assert config.my_nickname == "Me"
+    assert config.legacy_nickname == "Me"
     saveConfig(config, path)
     assert "db_path" not in json.loads(path.read_text(encoding="utf-8"))
 

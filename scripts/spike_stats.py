@@ -555,12 +555,10 @@ def main() -> int:
     parser.add_argument(
         "--out", type=Path, default=getAppRoot() / "samples", help="保存先(既定: samples/)"
     )
+    parser.add_argument("--my-nickname", required=True, help="ゲーム内の、自分の今の名前")
     args = parser.parse_args()
 
     config = loadConfig(getConfigPath())
-    if not config.my_nickname:
-        print("自分のニックネームが未設定です(画面の [設定] で設定してください)")
-        return 2
     try:
         key = resolveApiKey(config)
     except ApiKeyNotFoundError as error:
@@ -574,7 +572,7 @@ def main() -> int:
     print(f"APIキー: {key.source}")
     print(f"保存先: {args.out}(受け取った本文は共有しないでください)")
     try:
-        report = runSpike(client, recorder, config.my_nickname, args.out)
+        report = runSpike(client, recorder, args.my_nickname, args.out)
         exit_code = 0
     except ApiError as error:
         report = {"error": f"{type(error).__name__}: {error}"}

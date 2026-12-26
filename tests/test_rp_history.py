@@ -6,7 +6,7 @@ from er_encounter_search.core.rp_history import loadRpHistory
 from er_encounter_search.gui import rp_chart
 from er_encounter_search.store import db
 from er_encounter_search.store.game_filter import GameFilter
-from game_data import addGame
+from game_data import ACCOUNT_ID, addGame
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def testHistoryIsOldestFirstAndUsesOnlyRankGames(conn):
     addRank(conn, 3, "12-02T21", rpStats(3030, 4))
     addRank(conn, 1, "12-01T21", rpStats(3000, 54))
     addGame(conn, 2, "2026-12-01T22:00:00+09:00", mode=2, own_stats={"mmrAfter": 9999})
-    history = loadRpHistory(conn, GameFilter())
+    history = loadRpHistory(conn, GameFilter(account_id=ACCOUNT_ID))
     assert [(p.game.game_id, p.rp) for p in history.points] == [(1, 3030), (3, 3010)]
     game = history.points[0].game
     assert (game.gain, game.gain_in_game, game.entry_cost) == (30, 54, -24)
@@ -47,7 +47,7 @@ def testGamesWithoutRpAreCountedNotFilled(conn):
     addRank(conn, 2, "12-01T22", {"playerKill": 3})
     addRank(conn, 3, "12-01T23", rpStats(3000, 54) | {"mmrAfter": "3030"} | {"mmrAfter": True})
     addRank(conn, 4, "12-02T21", rpStats(3000, 54))
-    history = loadRpHistory(conn, GameFilter())
+    history = loadRpHistory(conn, GameFilter(account_id=ACCOUNT_ID))
     assert [p.game.game_id for p in history.points] == [4]
     assert history.without_rp == 3
 
@@ -59,7 +59,7 @@ def testLineIsCutWhereRpDoesNotContinue(conn):
     without_before = rpStats(1530, 54)
     del without_before["mmrBefore"]  # 増減から計算できる
     addRank(conn, 4, "12-01T23", without_before)
-    history = loadRpHistory(conn, GameFilter())
+    history = loadRpHistory(conn, GameFilter(account_id=ACCOUNT_ID))
     assert [p.follows_previous for p in history.points] == [False, True, False, True]
     # 切り替わりで下がった分は、期間の増減に入らない
     assert history.total_gain == 30 - 20 + 30 + 30
@@ -70,7 +70,7 @@ def testIdleDaysAreCountedByDate(conn):
     addRank(conn, 2, "12-03T01", rpStats(3000, 24))  # 2日
     addRank(conn, 3, "12-06T00", rpStats(3000, 24))  # 3日
     addRank(conn, 4, "12-16T00", rpStats(3000, 24))
-    points = loadRpHistory(conn, GameFilter()).points
+    points = loadRpHistory(conn, GameFilter(account_id=ACCOUNT_ID)).points
     assert [p.idle_days for p in points] == [0, 2, 3, 10]
     assert [p.is_after_break for p in points] == [False, False, True, True]
 
@@ -110,8 +110,8 @@ def testLabelsDoNotOverlapOrStickOut():
 def testDateLabelsMarkTheFirstGameOfEachDay(conn):
     for game_id, day in enumerate(("12-01T20", "12-01T21", "12-03T20"), start=1):
         addRank(conn, game_id, day, rpStats(3000, 24))
-    points = loadRpHistory(conn, GameFilter()).points
+    points = loadRpHistory(conn, GameFilter(account_id=ACCOUNT_ID)).points
     assert rp_chart.dateLabels(points) == [(0, "12/01"), (2, "12/03")]
     addGame(conn, 9, "2027-01-02T20:00:00+09:00", mode=3, own_stats=rpStats(3000, 24))
-    points = loadRpHistory(conn, GameFilter()).points
+    points = loadRpHistory(conn, GameFilter(account_id=ACCOUNT_ID)).points
     assert rp_chart.dateLabels(points)[-1] == (3, "2027/01/02")

@@ -10,10 +10,12 @@
   - ランク(rank_tab.py): Rank の試合の RP の推移のグラフと表。
   - タブの中身は、開いたときと、同期が終わったときに読み直す。開いていないタブは読まない
     (開いたときに読むので)。
+- アカウント: 2つ以上あれば、上段に切り替えの欄を出す。試合の履歴、成績、ランクは、選んだ
+  アカウントの分だけを出す。プレイヤー検索は、ふだんはすべてのアカウントから探す。
 - 取得のボタンは2つ(PLAN.md 13章「データ削除機能で決めたこと」)。
   - [最新の情報を取得]: 自分の試合一覧の新しい分だけを読む(差分)。削除した範囲は取り直さない。
   - [同期]: 自分の試合一覧を直近90日分すべて読み直す(全体)。削除した範囲も取り直す。
-  どちらも、続けて名前の確認と試合詳細の取得を行う。以下の「同期」は両方を指す。
+  どちらも、すべてのアカウントを順番に行い、名前の確認と試合詳細の取得も続けて行う。以下の「同期」は両方を指す。
 - 同期の進行と進捗の表示は sync_controller.py、今の保存先(設定、DB の接続、データの削除、保存先の
   変更)は data_session.py が持つ。ここに残すのは、画面の組み立て、タブの切り替え、設定のウィンドウ、
   終了と、その2つの結果を画面に反映すること。
@@ -49,6 +51,7 @@ from er_encounter_search.config import (
     getDefaultDataDir,
     loadConfig,
 )
+from er_encounter_search.core.accounts import AccountRemoval
 from er_encounter_search.core.data_deletion import DeletionRange, DeletionSummary
 from er_encounter_search.core.data_move import DataDirChange, describeChange
 from er_encounter_search.core.sync_all import (
@@ -57,8 +60,11 @@ from er_encounter_search.core.sync_all import (
     logStoppedError,
 )
 from er_encounter_search.display import (
+    describeAccountRemoved,
     describeDeletionResult,
+    describeStaleAccounts,
     describeStaleSync,
+    formatAccountName,
     formatDtm,
     formatElapsed,
 )
@@ -69,11 +75,12 @@ from er_encounter_search.gui.rank_tab import TAB_TITLE as RANK_TAB_TITLE
 from er_encounter_search.gui.rank_tab import RankTab
 from er_encounter_search.gui.search_tab import TAB_TITLE as SEARCH_TAB_TITLE
 from er_encounter_search.gui.search_tab import SearchTab
+from er_encounter_search.gui.settings_accounts import AccountActions
 from er_encounter_search.gui.settings_dialog import SettingsDialog
 from er_encounter_search.gui.stats_tab import TAB_TITLE as STATS_TAB_TITLE
 from er_encounter_search.gui.stats_tab import StatsTab
 from er_encounter_search.gui.sync_controller import (
-    NICKNAME_MISSING_MESSAGE as NICKNAME_MISSING_MESSAGE,
+    NO_ACCOUNT_MESSAGE as NO_ACCOUNT_MESSAGE,
 )
 from er_encounter_search.gui.sync_controller import (
     ClientFactory,
@@ -82,12 +89,15 @@ from er_encounter_search.gui.sync_controller import (
     defaultClientFactory,
 )
 from er_encounter_search.gui.sync_worker import SyncWorker, WorkerMessage
-from er_encounter_search.gui.widgets import Tab
+from er_encounter_search.gui.widgets import Tab, makeChoiceCombo
 from er_encounter_search.store import account_repo, meta_repo
+from er_encounter_search.store.account_repo import Account
 from er_encounter_search.time_util import nowDatetime
 
 WINDOW_TITLE = "ER Encounter"
 CLOCK_REFRESH_MS = 60_000
+# アカウントの切り替えの欄の幅を決める文字
+ACCOUNT_SAMPLE = "WWWWWWWWWWWW"
 # 状態の表示に確保する行数
 STATUS_LINES = 2
 
@@ -133,6 +143,8 @@ class EncounterApp:
         self.settings_dialog: SettingsDialog | None = None
         # 最後に中身を読み直したタブ(タブを切り替えたときだけ読み直すため)
         self._shown_tab: Tab | None = None
+        # 切り替えの欄に出しているアカウント(欄の並びの順)
+        self._accounts: list[Account] = []
 
         root.title(WINDOW_TITLE)
         # Tk の既定は端末にトレースバックを出すだけで、exe(端末なし)では何も見えない
@@ -190,7 +202,8 @@ class EncounterApp:
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
 
-        # 上段: 設定、最新の情報を取得、同期、最終同期。80日を超えたら、その下に警告
+        # 上段: 設定、最新の情報を取得、同期、アカウントの切り替え、最終同期。
+        # 80日を超えたら、その下に警告
         top = ttk.Frame(root, padding=(8, 8, 8, 4))
         top.grid(row=0, column=0, sticky="ew")
         top.columnconfigure(3, weight=1)
@@ -200,14 +213,26 @@ class EncounterApp:
         self.update_button.grid(row=0, column=1, padx=(8, 0))
         self.sync_button = ttk.Button(top, text="同期", command=self.startSync)
         self.sync_button.grid(row=0, column=2, padx=(8, 8))
+        self.account_frame = ttk.Frame(top)
+        self.account_frame.grid(row=0, column=4, padx=(0, 16))
+        self.account_frame.grid_remove()
+        ttk.Label(self.account_frame, text="アカウント:").grid(row=0, column=0, padx=(0, 4))
+        self.account_var = tk.StringVar()
+        self.account_combo = makeChoiceCombo(
+            self.account_frame,
+            self.account_var,
+            (ACCOUNT_SAMPLE,),
+            column=1,
+            on_select=self.onAccountSelect,
+        )
         self.last_sync_var = tk.StringVar()
         self.last_sync_label = ttk.Label(top, textvariable=self.last_sync_var)
-        self.last_sync_label.grid(row=0, column=4)
+        self.last_sync_label.grid(row=0, column=5)
         self.sync_warning_var = tk.StringVar()
         self.sync_warning_label = ttk.Label(
             top, textvariable=self.sync_warning_var, style="Error.TLabel"
         )
-        self.sync_warning_label.grid(row=1, column=0, columnspan=5, sticky="e", pady=(4, 0))
+        self.sync_warning_label.grid(row=1, column=0, columnspan=6, sticky="e", pady=(4, 0))
         self.sync_warning_label.grid_remove()
 
         # 中段: タブ
@@ -216,24 +241,30 @@ class EncounterApp:
         self.search_tab = SearchTab(
             self.notebook,
             get_conn=lambda: self.conn,
+            get_account_id=lambda: self.session.account_id,
             get_config=lambda: self.config,
-            on_open_game=self.openGameInHistory,
+            on_open_game=lambda game_id, account_id: self.openGameInHistory(
+                game_id, account_id=account_id
+            ),
         )
         self.history_tab = HistoryTab(
             self.notebook,
             get_conn=lambda: self.conn,
+            get_account_id=lambda: self.session.account_id,
             get_config=lambda: self.config,
             now=lambda: self._now(),
         )
         self.stats_tab = StatsTab(
             self.notebook,
             get_conn=lambda: self.conn,
+            get_account_id=lambda: self.session.account_id,
             get_config=lambda: self.config,
             now=lambda: self._now(),
         )
         self.rank_tab = RankTab(
             self.notebook,
             get_conn=lambda: self.conn,
+            get_account_id=lambda: self.session.account_id,
             now=lambda: self._now(),
             on_open_game=lambda game_id: self.openGameInHistory(game_id, own_stats=True),
         )
@@ -330,18 +361,31 @@ class EncounterApp:
         if self.conn is None:
             self.last_sync_var.set("")
             return
-        value = account_repo.loadAccount(self.conn).last_sync_at
+        now = self._now()
+        accounts = account_repo.listAccounts(self.conn)
+        self._showSyncWarning(describeStaleAccounts(accounts, now))
+        value = next(
+            (
+                account.last_sync_at
+                for account in accounts
+                if account.account_id == self.session.account_id
+            ),
+            None,
+        )
         if value is None:
             self.last_sync_var.set("最終同期: まだ同期していません")
-            self._showSyncWarning(None)
+            self.last_sync_label.configure(style="TLabel")
             return
-        last_sync, now = datetime.fromisoformat(value), self._now()
+        last_sync = datetime.fromisoformat(value)
         self.last_sync_var.set(f"最終同期: {formatDtm(value)}({formatElapsed(last_sync, now)})")
-        self._showSyncWarning(describeStaleSync(last_sync, now))
+        is_stale = describeStaleSync(last_sync, now) is not None
+        self.last_sync_label.configure(style="Error.TLabel" if is_stale else "TLabel")
 
     def _showSyncWarning(self, message: str | None) -> None:
-        """80日を超えたら、最終同期を赤字にし、その下に同期を促す文を出す(PLAN.md 3章)。"""
-        self.last_sync_label.configure(style="TLabel" if message is None else "Error.TLabel")
+        """最終同期から80日を超えたアカウントがあれば、同期を促す文を出す(PLAN.md 3章)。
+
+        表示していないアカウントのことも知らせる(気づかないうちに、試合を取りこぼさないように)。
+        """
         self.sync_warning_var.set(message or "")
         if message is None:
             self.sync_warning_label.grid_remove()
@@ -349,12 +393,39 @@ class EncounterApp:
             self.sync_warning_label.grid()
 
     def refreshAll(self) -> None:
-        """開いているタブの中身と最終同期を、DB の今の内容で表示し直す。
+        """アカウントの切り替え、開いているタブの中身、最終同期を、DB の今の内容で表示し直す。
 
         開いていないタブは、開いたときに読み直す(onTabChanged)。
         """
+        self.refreshAccounts()
         self.refreshCurrentTab()
         self.refreshLastSync()
+
+    def refreshAccounts(self) -> None:
+        """アカウントの切り替えの欄を、DB の今の内容にする。2つ以上あるときだけ出す。"""
+        self._accounts = [info.account for info in self.session.listAccountInfos()]
+        names = [formatAccountName(account.nickname) for account in self._accounts]
+        ids = [account.account_id for account in self._accounts]
+        self.account_combo.configure(values=names)
+        if self.session.account_id in ids:
+            self.account_combo.current(ids.index(self.session.account_id))
+        if len(self._accounts) > 1:
+            self.account_frame.grid()
+        else:
+            self.account_frame.grid_remove()
+        self.search_tab.setAccounts(dict(zip(ids, names, strict=True)))
+
+    def onAccountSelect(self) -> None:
+        index = self.account_combo.current()
+        if 0 <= index < len(self._accounts):
+            self.showAccount(self._accounts[index].account_id)
+
+    def showAccount(self, account_id: int) -> None:
+        """表示するアカウントを変える。"""
+        if self.conn is None or account_id == self.session.account_id:
+            return
+        self.session.selectAccount(account_id)
+        self.refreshAll()
 
     def _currentTab(self) -> Tab | None:
         selected = self.notebook.select()
@@ -377,13 +448,21 @@ class EncounterApp:
         if self._currentTab() is not self._shown_tab:
             self.refreshCurrentTab()
 
-    def openGameInHistory(self, game_id: int, *, own_stats: bool = False) -> None:
+    def openGameInHistory(
+        self, game_id: int, *, account_id: int | None = None, own_stats: bool = False
+    ) -> None:
         """ほかのタブで選んだ試合を、試合の履歴のタブで開く。
 
+        account_id は、その試合に出ていたアカウント。表示中のものと違えば、表示を切り替える
+        (試合の履歴には、表示中のアカウントの試合だけが出るため)。
         右のタブは、own_stats なら「自分の成績」、そうでなければ「参加者」。
         """
         if self.conn is None:
             return
+        if account_id is not None and account_id != self.session.account_id:
+            self.session.selectAccount(account_id)
+            self.refreshAccounts()
+            self.refreshLastSync()
         self.notebook.select(self.history_tab.frame)
         # showGame が読み直すので、タブの切り替えのイベントでは読み直さない
         self._shown_tab = self.history_tab
@@ -421,6 +500,13 @@ class EncounterApp:
             unknown_fields=self._loadUnknownFields(),
             on_saved=self._onSettingsSaved,
             on_closed=self._onSettingsClosed,
+            accounts=AccountActions(
+                load=self.session.listAccountInfos,
+                add=self._addAccount,
+                rename=self._renameAccount,
+                preview_removal=self.session.previewAccountRemoval,
+                remove=self._removeAccount,
+            ),
             preview_deletion=self.session.previewDeletion,
             delete_data=self._deleteData,
             change_data_dir=self._changeDataDir,
@@ -457,6 +543,25 @@ class EncounterApp:
 
     def _onSettingsClosed(self) -> None:
         self.settings_dialog = None
+
+    def _addAccount(self, nickname: str) -> None:
+        self.session.addAccount(nickname)
+        self._setStatus(
+            f"「{nickname.strip()}」を追加しました。「最新の情報を取得」を押すと、試合を取得します"
+        )
+        self.refreshAll()
+
+    def _renameAccount(self, account_id: int, nickname: str) -> None:
+        self.session.renameAccount(account_id, nickname)
+        self._setStatus(f"アカウントの名前を「{nickname.strip()}」に変えました")
+        self.refreshAll()
+
+    def _removeAccount(self, account_id: int) -> AccountRemoval:
+        """アカウントとその試合を削除し、表示し直す。"""
+        removal = self.session.removeAccount(account_id)
+        self._setStatus(describeAccountRemoved(removal))
+        self.refreshAll()
+        return removal
 
     def _deleteData(self, deletion_range: DeletionRange) -> DeletionSummary:
         """データを削除し、検索結果などを表示し直す。"""

@@ -22,6 +22,7 @@ from er_encounter_search.store import (
 )
 from er_encounter_search.store.game_filter import GameFilter
 from er_encounter_search.store.sync_lock import SyncLockedError, acquireSyncLock
+from game_data import ACCOUNT_ID
 from old_db import GAME_IDS, STATS, dumpDb, makeOldDb
 
 NOW = datetime.fromisoformat("2026-12-20T12:00:00+09:00")
@@ -54,12 +55,12 @@ def testEveryOldVersionIsUpgraded(path, version):
             "participants",
             "participant_names",
         }
-        games = game_repo.listMyGames(conn, GameFilter())
+        games = game_repo.listMyGames(conn, GameFilter(account_id=ACCOUNT_ID))
         assert [game.game_id for game in games] == [4, 3, 2, 1]
         assert game_repo.countMyGameStats(conn) == (3 if version >= 4 else 0)
         assert participant_repo.countEncounters(conn) == (6 if version >= 2 else 0)
         assert name_repo.loadCharacterNames(conn) == ({10: "キャラA"} if version >= 3 else {})
-        account = account_repo.loadAccount(conn)
+        account = account_repo.loadAccount(conn, ACCOUNT_ID)
         assert account == account_repo.Account(
             account_id=1,
             nickname="MyPlayer",
@@ -82,11 +83,11 @@ def testContentsLookTheSameAfterUpgrade(path):
     conn = db.openDb(path)
     try:
         # 名前は最も新しい試合のもの。試合ごとの当時の名前も残る
-        assert account_repo.loadAccount(conn).nickname == "RenamedMe"
+        assert account_repo.loadAccount(conn, ACCOUNT_ID).nickname == "RenamedMe"
         assert game_repo.loadMyNicknames(conn, 1) == {"MyPlayer"}
-        assert game_repo.loadMyGameStats(conn, 1) == STATS
+        assert game_repo.loadMyGameStats(conn, 1, account_id=ACCOUNT_ID) == STATS
 
-        first = {p.nickname: p for p in listParticipants(conn, 1)}
+        first = {p.nickname: p for p in listParticipants(conn, 1, account_id=ACCOUNT_ID)}
         assert {name: p.relation for name, p in first.items()} == {
             "MyPlayer": "self",
             "Ａｌｌｙ１": "ally",
@@ -94,24 +95,26 @@ def testContentsLookTheSameAfterUpgrade(path):
             "Shared": "enemy",
         }
         assert first["MyPlayer"].pre_made == 2
-        second = {p.nickname: p for p in listParticipants(conn, 2)}
+        second = {p.nickname: p for p in listParticipants(conn, 2, account_id=ACCOUNT_ID)}
         assert (second["NoTeam"].relation, second["NoTeam"].character_num) == ("enemy", None)
         assert second["Bot1"].is_bot
         # 参加者のない試合は、自分だけ
-        assert [p.relation for p in listParticipants(conn, 3)] == ["self"]
+        assert [p.relation for p in listParticipants(conn, 3, account_id=ACCOUNT_ID)] == ["self"]
 
-        shared = searchPlayers(conn, "shared", exclude_bots=True)[0]
+        shared = searchPlayers(conn, "shared", exclude_bots=True, account_id=None)[0]
         assert (shared.ally_count, shared.enemy_count) == (1, 1)
         assert shared.last_met == "2026-12-02T21:00:00+09:00"
-        assert [p.nickname for p in searchPlayers(conn, "ally1", exclude_bots=True)] == [
-            "Ａｌｌｙ１"
-        ]
+        assert [
+            p.nickname for p in searchPlayers(conn, "ally1", exclude_bots=True, account_id=None)
+        ] == ["Ａｌｌｙ１"]
         # 自分は、検索に出ない
-        assert searchPlayers(conn, "myplayer", exclude_bots=True) == []
+        assert searchPlayers(conn, "myplayer", exclude_bots=True, account_id=None) == []
 
         targets = game_repo.selectDetailTargets(conn, (2, 3), 3)
         assert [target.game_id for target in targets] == [3, 4]
-        assert game_repo.listMyGames(conn, GameFilter())[0].detail_attempts == 2
+        assert (
+            game_repo.listMyGames(conn, GameFilter(account_id=ACCOUNT_ID))[0].detail_attempts == 2
+        )
     finally:
         conn.close()
 
@@ -143,7 +146,7 @@ def testFailedUpgradeLeavesTheOldDb(path, monkeypatch, step):
     assert dumpDb(path) == before
     # 直ったアプリなら、そのまま開ける
     conn = db.openDb(path)
-    assert game_repo.countMyGames(conn) == len(GAME_IDS)
+    assert game_repo.countMyGames(conn, account_id=ACCOUNT_ID) == len(GAME_IDS)
     conn.close()
 
 
@@ -192,7 +195,7 @@ def testTwoWindowsCanOpenTheOldDbAtTheSameTime(path):
             barrier.wait()
             try:
                 conn = db.openDb(path)
-                results.append(game_repo.countMyGames(conn))
+                results.append(game_repo.countMyGames(conn, account_id=ACCOUNT_ID))
                 conn.close()
             except Exception as error:
                 results.append(error)
@@ -212,7 +215,7 @@ def testBackupCanBeOpenedAgain(path):
     path.unlink()
     db.getBackupPath(path).rename(path)
     conn = db.openDb(path)
-    assert game_repo.countMyGames(conn) == len(GAME_IDS)
+    assert game_repo.countMyGames(conn, account_id=ACCOUNT_ID) == len(GAME_IDS)
     conn.close()
 
 

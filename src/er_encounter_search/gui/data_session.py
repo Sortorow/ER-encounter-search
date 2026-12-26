@@ -6,7 +6,8 @@ Tk には依存しない。確認の答えは ask で受け取り、結果の表
   (保存先を変えると、接続も入れ替わるため)。同期のスレッドは、自分で別の接続を開く。
 - 起動したときに、記録した保存先のフォルダがなければ、既定の場所に戻して始めるかを聞く
   (黙って空の DB を作らない)。
-- データの削除と保存先の変更は、同期のロックを取ってから行う。
+- 表示中のアカウント(account_id)は、DB に覚えておき、次に起動したときも同じものを表示する。
+- アカウントの削除、データの削除、保存先の変更は、同期のロックを取ってから行う。
 - ログ(app_log.py): 保存先を開いたときに、そこに書き始める。設定の write_log でやめられる。
 """
 
@@ -28,6 +29,15 @@ from er_encounter_search.config import (
     loadConfig,
     saveDataDir,
 )
+from er_encounter_search.core.accounts import (
+    AccountInfo,
+    AccountRemoval,
+    addAccount,
+    listAccountInfos,
+    previewRemoval,
+    removeAccount,
+    renameAccount,
+)
 from er_encounter_search.core.data_deletion import (
     DeletionRange,
     DeletionSummary,
@@ -45,6 +55,7 @@ from er_encounter_search.core.data_move import (
 )
 from er_encounter_search.core.sync_all import logStoppedError
 from er_encounter_search.setting_items import iterSettings
+from er_encounter_search.store import account_repo
 from er_encounter_search.store.sync_lock import acquireSyncLock
 
 MISSING_DATA_DIR_TITLE = "保存先が見つかりません"
@@ -82,6 +93,8 @@ class DataSession:
         self.data_dir: Path | None = None
         self.db_path: Path | None = None
         self.open_error: str | None = None
+        # 表示中のアカウント。DB を開いている間だけ意味がある
+        self.account_id = 0
 
     # ---- 開く、閉じる ----
 
@@ -120,6 +133,7 @@ class DataSession:
         self.data_dir = opened.data_dir
         self.db_path = getDbPath(opened.data_dir)
         self.conn = opened.conn
+        self.account_id = account_repo.loadSelectedAccountId(opened.conn)
         self.open_error = None
         self._applyConfig(opened.config)
         logger.info("設定: %s", describeForLog(opened.config))
@@ -154,6 +168,49 @@ class DataSession:
     def _applyConfig(self, config: AppConfig) -> None:
         self.config = config
         startLogging(self.data_dir if config.write_log else None)
+
+    # ---- アカウント ----
+
+    def selectAccount(self, account_id: int) -> None:
+        """表示するアカウントを変える。覚えられなくても(ほかの画面が書いている間など)、表示は変える。"""
+        conn, _db_path = self._requireDb()
+        self.account_id = account_id
+        try:
+            account_repo.saveSelectedAccountId(conn, account_id)
+        except sqlite3.Error as error:
+            logger.warning("表示するアカウントを保存できませんでした: %s", error)
+
+    def listAccountInfos(self) -> list[AccountInfo]:
+        return listAccountInfos(self.conn) if self.conn is not None else []
+
+    def addAccount(self, nickname: str) -> None:
+        conn, _db_path = self._requireDb()
+        addAccount(conn, nickname)
+        logger.info("アカウントを追加しました")
+
+    def renameAccount(self, account_id: int, nickname: str) -> None:
+        conn, _db_path = self._requireDb()
+        renameAccount(conn, account_id, nickname)
+        logger.info("アカウントの名前を変えました")
+
+    def previewAccountRemoval(self, account_id: int) -> AccountRemoval:
+        conn, _db_path = self._requireDb()
+        return previewRemoval(conn, account_id, self._now())
+
+    def removeAccount(self, account_id: int) -> AccountRemoval:
+        """アカウントと、その試合を消す。同期と同時には消さない(deleteData と同じ)。"""
+        conn, db_path = self._requireDb()
+        with acquireSyncLock(db_path):
+            try:
+                removal = removeAccount(conn, account_id, self._now())
+            finally:
+                # 表示中のアカウントを消したら、残っているものを表示する
+                if account_id == self.account_id:
+                    self.account_id = account_repo.loadSelectedAccountId(conn)
+                else:
+                    account_repo.saveSelectedAccountId(conn, self.account_id)
+        logger.info("アカウントを削除しました: 試合 %d 件", removal.game_count)
+        return removal
 
     # ---- データの削除 ----
 

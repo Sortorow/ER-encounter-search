@@ -14,7 +14,7 @@ from er_encounter_search.store import (
     name_repo,
     participant_repo,
 )
-from game_data import loadOthers, saveOthers
+from game_data import ACCOUNT_ID, loadOthers, saveOthers
 
 
 def makeRow(game_id: int, start_dtm: str) -> UserGameRow:
@@ -40,7 +40,7 @@ def testOpenDbCreatesSchemaWithWalAndForeignKeys(tmp_path):
         assert meta_repo.getMeta(conn, "schema_version") == str(db.SCHEMA_VERSION)
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-        assert game_repo.countMyGames(conn) == 0
+        assert game_repo.countMyGames(conn, account_id=ACCOUNT_ID) == 0
     finally:
         conn.close()
 
@@ -50,12 +50,15 @@ def testReopenKeepsData(tmp_path):
     conn = db.openDb(path)
     with db.transaction(conn):
         game_repo.insertMyGames(
-            conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "2026-12-13T00:00:00+09:00"
+            conn,
+            [makeRow(1, "2026-12-10T21:00:00+09:00")],
+            "2026-12-13T00:00:00+09:00",
+            account_id=ACCOUNT_ID,
         )
     conn.close()
     conn = db.openDb(path)
     try:
-        assert game_repo.countMyGames(conn) == 1
+        assert game_repo.countMyGames(conn, account_id=ACCOUNT_ID) == 1
     finally:
         conn.close()
 
@@ -73,19 +76,21 @@ def testTransactionRollsBackOnError():
     conn = db.openDb(":memory:")
     with pytest.raises(RuntimeError):
         with db.transaction(conn):
-            game_repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
+            game_repo.insertMyGames(
+                conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x", account_id=ACCOUNT_ID
+            )
             raise RuntimeError("中断")
-    assert game_repo.countMyGames(conn) == 0
+    assert game_repo.countMyGames(conn, account_id=ACCOUNT_ID) == 0
 
 
 def testInsertMyGamesDoesNotOverwriteExistingRow():
     conn = db.openDb(":memory:")
     row = makeRow(1, "2026-12-10T21:00:00+09:00")
     with db.transaction(conn):
-        assert game_repo.insertMyGames(conn, [row], "first") == [1]
+        assert game_repo.insertMyGames(conn, [row], "first", account_id=ACCOUNT_ID) == [1]
     conn.execute("UPDATE games SET detail_status = 'complete' WHERE game_id = 1")
     with db.transaction(conn):
-        assert game_repo.insertMyGames(conn, [row], "second") == []
+        assert game_repo.insertMyGames(conn, [row], "second", account_id=ACCOUNT_ID) == []
     stored = conn.execute("SELECT detail_status, fetched_at FROM games").fetchone()
     assert (stored["detail_status"], stored["fetched_at"]) == ("complete", "first")
 
@@ -93,7 +98,9 @@ def testInsertMyGamesDoesNotOverwriteExistingRow():
 def testDetailStatusCheckConstraint():
     conn = db.openDb(":memory:")
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
+        game_repo.insertMyGames(
+            conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x", account_id=ACCOUNT_ID
+        )
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE games SET detail_status = 'bogus'")
 
@@ -106,7 +113,7 @@ def testOrderingByUnixepochHandlesDifferentOffsets():
         makeRow(3, "2026-12-10T07:45:00-05:00"),  # 12:45 UTC
     ]
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, rows, "x")
+        game_repo.insertMyGames(conn, rows, "x", account_id=ACCOUNT_ID)
     ordered = [
         r["game_id"]
         for r in conn.execute("SELECT game_id FROM games ORDER BY unixepoch(start_dtm)")
@@ -171,8 +178,8 @@ def testDeletingGameCascadesToEverythingInIt():
     conn = db.openDb(":memory:")
     game = replace(makeRow(1, "2026-12-10T21:00:00+09:00"), own_stats={"playerKill": 3})
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [game], "x")
-        game_repo.saveMyGameStats(conn, [game], "x")
+        game_repo.insertMyGames(conn, [game], "x", account_id=ACCOUNT_ID)
+        game_repo.saveMyGameStats(conn, [game], "x", account_id=ACCOUNT_ID)
         saveOthers(conn, 1, [makeParticipant("A"), makeParticipant("B")])
     assert participant_repo.countEncounters(conn) == 2
     conn.execute("DELETE FROM games WHERE game_id = 1")
@@ -195,6 +202,7 @@ def testReplaceParticipantsReplacesRowsOfThatGameOnly():
             conn,
             [makeRow(1, "2026-12-10T21:00:00+09:00"), makeRow(2, "2026-12-10T22:00:00+09:00")],
             "x",
+            account_id=ACCOUNT_ID,
         )
         saveOthers(conn, 1, [makeParticipant("A"), makeParticipant("B")])
         saveOthers(conn, 2, [makeParticipant("A")])
@@ -206,7 +214,7 @@ def testReplaceParticipantsReplacesRowsOfThatGameOnly():
 def testNewDbHasOneAccountWithoutName(tmp_path):
     conn = db.openDb(tmp_path / "test.db")
     try:
-        account = account_repo.loadAccount(conn)
+        account = account_repo.loadAccount(conn, ACCOUNT_ID)
         assert account == account_repo.Account(1, None, None, None, None)
         # 新しい DB には、控えは要らない
         assert db.findBackup(conn) is None
@@ -217,7 +225,9 @@ def testNewDbHasOneAccountWithoutName(tmp_path):
 def testMarkDetailFailedCountsAttempts():
     conn = db.openDb(":memory:")
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
+        game_repo.insertMyGames(
+            conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x", account_id=ACCOUNT_ID
+        )
     game_repo.markDetailFailed(conn, 1)
     game_repo.markDetailFailed(conn, 1)
     row = conn.execute("SELECT detail_status, detail_attempts FROM games").fetchone()
@@ -227,9 +237,11 @@ def testMarkDetailFailedCountsAttempts():
 def testFindExistingGameIds():
     conn = db.openDb(":memory:")
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x")
-    assert game_repo.findExistingGameIds(conn, [1, 2, 2]) == {1}
-    assert game_repo.findExistingGameIds(conn, []) == set()
+        game_repo.insertMyGames(
+            conn, [makeRow(1, "2026-12-10T21:00:00+09:00")], "x", account_id=ACCOUNT_ID
+        )
+    assert game_repo.findExistingGameIds(conn, [1, 2, 2], account_id=ACCOUNT_ID) == {1}
+    assert game_repo.findExistingGameIds(conn, [], account_id=ACCOUNT_ID) == set()
 
 
 def testSaveMyGameStatsSkipsMissingAndKeepsSaved():
@@ -237,17 +249,19 @@ def testSaveMyGameStatsSkipsMissingAndKeepsSaved():
     with_stats = replace(makeRow(1, "2026-12-10T21:00:00+09:00"), own_stats={"playerKill": 3})
     without = makeRow(2, "2026-12-10T22:00:00+09:00")
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [with_stats, without], "x")
-        assert game_repo.saveMyGameStats(conn, [with_stats, without], "T1") == 1
-    assert game_repo.loadMyGameStats(conn, 1) == {"playerKill": 3}
-    assert game_repo.loadMyGameStats(conn, 2) is None
-    assert game_repo.findGameIdsWithCurrentStats(conn, [1, 2, 3]) == {1}
+        game_repo.insertMyGames(conn, [with_stats, without], "x", account_id=ACCOUNT_ID)
+        assert (
+            game_repo.saveMyGameStats(conn, [with_stats, without], "T1", account_id=ACCOUNT_ID) == 1
+        )
+    assert game_repo.loadMyGameStats(conn, 1, account_id=ACCOUNT_ID) == {"playerKill": 3}
+    assert game_repo.loadMyGameStats(conn, 2, account_id=ACCOUNT_ID) is None
+    assert game_repo.findGameIdsWithCurrentStats(conn, [1, 2, 3], account_id=ACCOUNT_ID) == {1}
 
     # 今の版で保存済みの成績は上書きしない
     changed = replace(with_stats, own_stats={"playerKill": 9})
     with db.transaction(conn):
-        assert game_repo.saveMyGameStats(conn, [changed], "T2") == 0
-    assert game_repo.loadMyGameStats(conn, 1) == {"playerKill": 3}
+        assert game_repo.saveMyGameStats(conn, [changed], "T2", account_id=ACCOUNT_ID) == 0
+    assert game_repo.loadMyGameStats(conn, 1, account_id=ACCOUNT_ID) == {"playerKill": 3}
     row = conn.execute("SELECT keys_version, fetched_at FROM account_game_stats").fetchone()
     assert (row["keys_version"], row["fetched_at"]) == (OWN_STATS_KEYS_VERSION, "T1")
 
@@ -257,10 +271,10 @@ def testMyGameStatsRequireGameAndAreDeletedWithIt():
     orphan = replace(makeRow(1, "2026-12-10T21:00:00+09:00"), own_stats={})
     with pytest.raises(sqlite3.IntegrityError):
         with db.transaction(conn):
-            game_repo.saveMyGameStats(conn, [orphan], "x")
+            game_repo.saveMyGameStats(conn, [orphan], "x", account_id=ACCOUNT_ID)
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [orphan], "x")
-        game_repo.saveMyGameStats(conn, [orphan], "x")
+        game_repo.insertMyGames(conn, [orphan], "x", account_id=ACCOUNT_ID)
+        game_repo.saveMyGameStats(conn, [orphan], "x", account_id=ACCOUNT_ID)
     assert game_repo.countMyGameStats(conn) == 1
     conn.execute("DELETE FROM games WHERE game_id = 1")
     assert game_repo.countMyGameStats(conn) == 0
@@ -273,23 +287,23 @@ def testSaveMyGameStatsMergesIntoOlderVersion(monkeypatch):
         own_stats={"playerKill": 3, "equipment": {"0": 101, "1": 202}},
     )
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [old], "x")
-        game_repo.saveMyGameStats(conn, [old], "T1")
+        game_repo.insertMyGames(conn, [old], "x", account_id=ACCOUNT_ID)
+        game_repo.saveMyGameStats(conn, [old], "T1", account_id=ACCOUNT_ID)
 
     monkeypatch.setattr(own_stats, "OWN_STATS_KEYS_VERSION", OWN_STATS_KEYS_VERSION + 1)
-    assert game_repo.findGameIdsWithCurrentStats(conn, [1]) == set()
+    assert game_repo.findGameIdsWithCurrentStats(conn, [1], account_id=ACCOUNT_ID) == set()
     new = replace(old, own_stats={"playerDeaths": 1, "equipment": {"0": 303}})
     with db.transaction(conn):
-        assert game_repo.saveMyGameStats(conn, [new], "T2") == 1
+        assert game_repo.saveMyGameStats(conn, [new], "T2", account_id=ACCOUNT_ID) == 1
     # 今の応答にないキーは残し、あるキーは新しい値にする(辞書の中身は混ぜない)
-    assert game_repo.loadMyGameStats(conn, 1) == {
+    assert game_repo.loadMyGameStats(conn, 1, account_id=ACCOUNT_ID) == {
         "playerKill": 3,
         "playerDeaths": 1,
         "equipment": {"0": 303},
     }
     row = conn.execute("SELECT keys_version, fetched_at FROM account_game_stats").fetchone()
     assert (row["keys_version"], row["fetched_at"]) == (OWN_STATS_KEYS_VERSION + 1, "T2")
-    assert game_repo.findGameIdsWithCurrentStats(conn, [1]) == {1}
+    assert game_repo.findGameIdsWithCurrentStats(conn, [1], account_id=ACCOUNT_ID) == {1}
 
 
 def testUnknownFieldsAreMergedAndForgottenOnceKnown(monkeypatch):

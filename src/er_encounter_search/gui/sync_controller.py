@@ -24,11 +24,13 @@ from er_encounter_search.config import (
     loadConfig,
     resolveApiKey,
 )
+from er_encounter_search.core.accounts import listNamedAccounts
 from er_encounter_search.core.encounter_sync import EncounterProgress
 from er_encounter_search.core.game_names import DownloadSession
 from er_encounter_search.core.my_games_sync import MyGamesProgress
 from er_encounter_search.core.sync_all import (
     STEP_ENCOUNTERS,
+    AccountSyncStarted,
     GameNamesOutcome,
     SyncStepStarted,
     describeSyncError,
@@ -57,8 +59,8 @@ from er_encounter_search.sync_text import (
 POLL_INTERVAL_MS = 100
 PROGRESS_ANIMATION_MS = 15
 
-# CLI の文面(sync_all.NICKNAME_MISSING_MESSAGE)はコマンドを案内するので、画面では「設定」を案内する
-NICKNAME_MISSING_MESSAGE = "「自分のニックネーム」が未設定です。「設定」で設定してください"
+# CLI の文面(sync_all.NO_ACCOUNT_MESSAGE)はコマンドを案内するので、画面では「設定」を案内する
+NO_ACCOUNT_MESSAGE = "自分のアカウントがありません。「設定」の「アカウント」で追加してください"
 
 type ClientFactory = Callable[[str, TokenBucket], ErApiClient]
 type SessionFactory = Callable[[], AbstractContextManager[DownloadSession]]
@@ -109,6 +111,8 @@ class SyncController:
         self._rate_per_sec = 1.0
         self._full = True
         self._notes: list[str] = []
+        # 試合一覧を同期しているアカウント
+        self._account: AccountSyncStarted | None = None
         self._poll_after_id: str | None = None
 
     @property
@@ -133,8 +137,8 @@ class SyncController:
             return False
         try:
             config = loadConfig(getConfigPath(session.data_dir))
-            if not config.my_nickname:
-                self._set_status(NICKNAME_MISSING_MESSAGE, error=True)
+            if not listNamedAccounts(session.conn):
+                self._set_status(NO_ACCOUNT_MESSAGE, error=True)
                 return False
             key = resolveApiKey(config)
         except (ConfigError, ApiKeyNotFoundError) as error:
@@ -158,7 +162,6 @@ class SyncController:
         job = makeSyncJob(
             db_path=session.db_path,
             client_factory=lambda: client_factory(api_key, rate_limiter),
-            my_nickname=config.my_nickname,
             target_modes=config.target_modes,
             full=full,
             session_factory=self._session_factory,
@@ -167,6 +170,7 @@ class SyncController:
         self._full = full
         self._rate_per_sec = config.rate_per_sec
         self._notes = list(config.problems)
+        self._account = None
         worker = SyncWorker(job)
         try:
             worker.start()
@@ -247,13 +251,18 @@ class SyncController:
                     self._notes.append(note)
                 # 名前は手順1で保存済みなので、同期の途中でも案内を消す(検索でも名前が出る)
                 self._on_names_ready()
+            case AccountSyncStarted():
+                self._account = message
             case MyGamesProgress():
-                self._showProgress(myGamesProgressStatus(message))
+                self._showProgress(myGamesProgressStatus(message, self._account))
             case EncounterProgress():
                 self._progress.configure(maximum=message.total, value=message.done)
                 self._showProgress(detailProgressStatus(message, self._rate_per_sec))
             case SyncFinished():
-                self._finish(resultStatus(message.result, self._full, self._notes))
+                result = message.result
+                self._finish(
+                    resultStatus(result, self._full, self._notes), error=bool(result.missing)
+                )
             case SyncFailed():
                 self._finish(failedStatus(message.message, self._full), error=True)
             case _:

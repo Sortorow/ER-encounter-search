@@ -26,7 +26,7 @@ from er_encounter_search.store import db
 from er_encounter_search.store.sync_lock import acquireSyncLock
 from game_data import addGame
 
-FAKE_CONFIG = AppConfig(my_nickname="偽の名前", rate_per_sec=0.5, target_modes=[3])
+FAKE_CONFIG = AppConfig(legacy_nickname="偽の名前", rate_per_sec=0.5, target_modes=[3])
 
 
 def makeOldData(folder, *, games=3):

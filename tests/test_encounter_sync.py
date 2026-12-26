@@ -19,7 +19,7 @@ from er_encounter_search.core.encounter_sync import (
 )
 from er_encounter_search.store import db, game_repo, meta_repo
 from fakes import FakeErServer, loadFixture, makeClient, makeGameRow
-from game_data import loadOthers
+from game_data import ACCOUNT_ID, loadOthers
 
 MY_NICKNAME = "MyPlayer"
 TARGET_MODES = (2, 3)
@@ -49,7 +49,9 @@ def listRow(game_id: int) -> dict:
 
 def insertMyGames(conn, game_ids) -> None:
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [parseUserGameRow(listRow(gid)) for gid in game_ids], "T")
+        game_repo.insertMyGames(
+            conn, [parseUserGameRow(listRow(gid)) for gid in game_ids], "T", account_id=ACCOUNT_ID
+        )
 
 
 def startOf(game_id: int) -> datetime:
@@ -370,7 +372,9 @@ def many_games(conn):
     ids = list(range(1, 9))
     rows = [makeGameRow(gid, nickname=MY_NICKNAME, teamNumber=1, gameRank=1) for gid in ids]
     with db.transaction(conn):
-        game_repo.insertMyGames(conn, [parseUserGameRow(row) for row in rows], "T")
+        game_repo.insertMyGames(
+            conn, [parseUserGameRow(row) for row in rows], "T", account_id=ACCOUNT_ID
+        )
     return FakeErServer({}, game_details={gid: makeSmallGame(gid) for gid in ids})
 
 

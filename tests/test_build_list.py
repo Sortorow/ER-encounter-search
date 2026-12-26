@@ -4,7 +4,7 @@ from er_encounter_search.core.build_list import listBuilds
 from er_encounter_search.core.own_stats_view import NameBook
 from er_encounter_search.store import db, name_repo
 from er_encounter_search.store.game_filter import GameFilter
-from game_data import addGame
+from game_data import ACCOUNT_ID, addGame
 
 NAMES = NameBook(
     items={101: "道具A", 102: "道具B", 201: "胴A"},
@@ -64,7 +64,11 @@ SINCE = "2026-11-01T00:00:00+09:00"
 
 def builds(conn, *, character_num=10, modes=NORMAL_AND_RANK, since=SINCE, max_rank=None):
     game_filter = GameFilter(
-        modes=modes, since=since, character_num=character_num, max_rank=max_rank
+        modes=modes,
+        since=since,
+        character_num=character_num,
+        max_rank=max_rank,
+        account_id=ACCOUNT_ID,
     )
     return listBuilds(conn, game_filter, names=NAMES)
 

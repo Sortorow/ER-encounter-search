@@ -22,6 +22,7 @@ from fakes import (
     makeClient,
     privateTexts,
 )
+from game_data import ACCOUNT_ID
 
 SECRET = "cli-secret-key-value"
 MY_NICKNAME = "MyPlayer"
@@ -47,15 +48,12 @@ def isolated(tmp_path, monkeypatch):
     return tmp_path
 
 
-def testConfigSavesNicknameAndHidesKey(isolated, monkeypatch, capsys):
+def testConfigHidesKey(isolated, monkeypatch, capsys):
     monkeypatch.setenv("ER_API_KEY", SECRET)
-    assert cli.main(["config", "--my-nickname", "自分"]) == cli.EXIT_OK
+    assert cli.main(["config"]) == cli.EXIT_OK
     output = capsys.readouterr().out
-    assert "自分" in output
     assert "見つかりました" in output
     assert SECRET not in output
-    saved = config_module.loadConfig(config_module.getConfigPath())
-    assert saved.my_nickname == "自分"
 
 
 def testConfigExcludeBotsDefaultsToOnAndCanBeTurnedOff(isolated, capsys):
@@ -75,11 +73,11 @@ def testConfigFollowsDataDirChosenInGui(isolated, capsys):
     chosen = isolated / "chosen"
     chosen.mkdir()
     config_module.saveDataDir(chosen)
-    assert cli.main(["config", "--my-nickname", "自分"]) == cli.EXIT_OK
+    assert cli.main(["config", "--exclude-bots", "off"]) == cli.EXIT_OK
     output = capsys.readouterr().out
     assert f"保存先      : {chosen}" in output
     assert f"DB          : {chosen / 'encounters.db'}" in output
-    assert config_module.loadConfig(chosen / "config.json").my_nickname == "自分"
+    assert config_module.loadConfig(chosen / "config.json").exclude_bots is False
 
 
 def testMissingDataDirIsConfigError(isolated, capsys):
@@ -101,12 +99,12 @@ def testConfigReportsMissingKey(isolated, capsys):
 @pytest.mark.parametrize("command", ["sync-my-games", "update", "sync"])
 def testSyncWithoutNicknameIsConfigError(isolated, capsys, command):
     assert cli.main([command]) == cli.EXIT_CONFIG_ERROR
-    assert "ニックネームが未設定" in capsys.readouterr().err
+    assert "自分のアカウントがありません" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["sync-my-games", "update", "sync"])
 def testSyncWithoutKeyIsConfigError(isolated, capsys, command):
-    cli.main(["config", "--my-nickname", "Me"])
+    cli.main(["account", "--add", "Me"])
     capsys.readouterr()
     assert cli.main([command]) == cli.EXIT_CONFIG_ERROR
     assert "APIキーが見つかりません" in capsys.readouterr().err
@@ -119,7 +117,7 @@ def fake_server(isolated, monkeypatch, capsys):
     ダウンロード先の偽物は server.downloads で参照できる。
     """
     monkeypatch.setenv("ER_API_KEY", SECRET)
-    cli.main(["config", "--my-nickname", MY_NICKNAME])
+    cli.main(["account", "--add", MY_NICKNAME])
     capsys.readouterr()
     server = FakeErServer({MY_NICKNAME: list(LIST_ROWS)}, game_details=dict(GAME_DETAILS))
     received_keys = []
@@ -184,7 +182,7 @@ def testSyncStoresEncounters(fake_server, capsys):
 
     conn = openTestDb()
     try:
-        assert game_repo.countMyGames(conn) == 20
+        assert game_repo.countMyGames(conn, account_id=ACCOUNT_ID) == 20
         assert participant_repo.countEncounters(conn) == 43
         statuses = detailStatuses(conn)
         assert statuses[RANK_GAME_ID] == statuses[NORMAL_GAME_ID] == "complete"
@@ -350,7 +348,7 @@ def setLastSyncDaysAgo(days: int) -> None:
     conn = openTestDb()
     try:
         with db.transaction(conn):
-            account_repo.setAccountValue(conn, "last_sync_at", value)
+            account_repo.setAccountValue(conn, "last_sync_at", value, account_id=ACCOUNT_ID)
     finally:
         conn.close()
 
@@ -574,7 +572,7 @@ def testUpdateFillsOwnStatsOfExistingGames(fake_server, capsys):
     try:
         with db.transaction(conn):
             conn.execute("DELETE FROM account_game_stats")
-            account_repo.setAccountValue(conn, "list_read_version", None)
+            account_repo.setAccountValue(conn, "list_read_version", None, account_id=ACCOUNT_ID)
     finally:
         conn.close()
     fake_server.requests.clear()
@@ -639,7 +637,7 @@ def testSyncIsLoggedWithoutPrivateTexts(fake_server, isolated):
 
 
 def testUnknownNicknameIsLoggedWithoutTheName(fake_server, capsys):
-    cli.main(["config", "--my-nickname", "SecretNickname"])
+    cli.main(["account", "--rename", MY_NICKNAME, "SecretNickname"])
     assert cli.main(["sync"]) == cli.EXIT_API_ERROR
     assert "SecretNickname" in capsys.readouterr().err
     text = readLog()
@@ -677,3 +675,74 @@ def testNewerDbIsExplainedWithoutTraceback(fake_server, capsys):
     conn.close()
     assert cli.main(["search", "player"]) == cli.EXIT_CONFIG_ERROR
     assert "より新しいため開けません" in capsys.readouterr().err
+
+
+# ---- 自分のアカウント ----
+
+
+def testAccountCommandAddsRenamesAndLists(isolated, capsys):
+    assert cli.main(["account"]) == cli.EXIT_OK
+    assert "自分のアカウントがありません" in capsys.readouterr().out
+    assert cli.main(["account", "--add", "MyPlayer"]) == cli.EXIT_OK
+    assert cli.main(["account", "--add", "MySub"]) == cli.EXIT_OK
+    assert cli.main(["account", "--rename", "MySub", "NewSub"]) == cli.EXIT_OK
+    capsys.readouterr()
+    cli.main(["account"])
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split() for line in lines if "My" in line or "Sub" in line] == [
+        ["MyPlayer", "0", "まだ"],
+        ["NewSub", "0", "まだ"],
+    ]
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["--add", "MyPlayer"], "もう一覧にあります"),
+        (["--rename", "Nobody", "New"], "「Nobody」は一覧にありません"),
+        (["--remove", "Nobody"], "「Nobody」は一覧にありません"),
+        (["--remove", "Nobody", "--yes"], "「Nobody」は一覧にありません"),
+    ],
+)
+def testAccountCommandExplainsMistakes(isolated, capsys, args, message):
+    cli.main(["account", "--add", "MyPlayer"])
+    assert cli.main(["account", *args]) == cli.EXIT_CONFIG_ERROR
+    assert message in capsys.readouterr().err
+
+
+def testAccountRemoveNeedsYes(synced_server, capsys):
+    capsys.readouterr()
+    assert cli.main(["account", "--remove", MY_NICKNAME]) == cli.EXIT_OK
+    output = capsys.readouterr().out
+    assert "その試合 20 件を削除します" in output
+    assert "--yes" in output
+    with acquireSyncLock(configuredDbPath()):
+        assert cli.main(["account", "--remove", MY_NICKNAME, "--yes"]) == cli.EXIT_SYNC_LOCKED
+    assert cli.main(["account", "--remove", MY_NICKNAME, "--yes"]) == cli.EXIT_OK
+    assert "その試合 20 件を削除しました" in capsys.readouterr().out
+    conn = openTestDb()
+    assert participant_repo.countEncounters(conn) == 0
+    conn.close()
+
+
+@pytest.mark.parametrize("command", ["sync-my-games", "update", "sync"])
+def testMissingAccountIsReportedAndTheRestIsSynced(fake_server, capsys, command):
+    cli.main(["account", "--add", "GonePlayer"])
+    assert cli.main([command]) == cli.EXIT_API_ERROR
+    output = capsys.readouterr().out
+    assert "MyPlayer(1 / 2)" in output and "GonePlayer(2 / 2)" in output
+    assert "「GonePlayer」が見つかりません" in output
+    conn = openTestDb()
+    assert game_repo.countMyGames(conn, account_id=ACCOUNT_ID) == 20
+    conn.close()
+
+
+def testSearchShowsTheAccountOnlyWithTwoAccounts(synced_server, capsys):
+    capsys.readouterr()
+    cli.main(["search", "player09"])
+    assert "アカウント" not in capsys.readouterr().out
+    cli.main(["account", "--add", "MySub"])
+    capsys.readouterr()
+    cli.main(["search", "player09"])
+    output = capsys.readouterr().out
+    assert "アカウント" in output and MY_NICKNAME in output

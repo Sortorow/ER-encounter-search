@@ -1,8 +1,9 @@
 """表示用の整形(CLI と GUI で共通)。docs/PLAN.md 3章・4.3節。"""
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 
+from er_encounter_search.core.accounts import AccountRemoval
 from er_encounter_search.core.data_deletion import DeletionSummary
 from er_encounter_search.core.encounter_sync import DETAIL_MAX_ATTEMPTS
 from er_encounter_search.core.match_history import (
@@ -19,6 +20,7 @@ from er_encounter_search.domain import (
     RELATION_ENEMY,
     RELATION_SELF,
 )
+from er_encounter_search.store.account_repo import Account
 from er_encounter_search.store.game_repo import GameListItem
 
 RELATION_LABELS = {RELATION_SELF: "自分", RELATION_ALLY: "味方", RELATION_ENEMY: "敵"}
@@ -26,6 +28,13 @@ RELATION_LABELS = {RELATION_SELF: "自分", RELATION_ALLY: "味方", RELATION_EN
 # 同期を促す警告を出し始める日数(API_HISTORY_DAYS を超える前に知らせる。PLAN.md 3章)
 SYNC_WARNING_DAYS = 80
 STALE_SYNC_REQUEST = "早めに最新の情報を取得してください"
+
+# 名前を決めていないアカウントの呼び方(前の版の設定ファイルを読めず、名前が分からないとき)
+NO_NICKNAME_LABEL = "(名前なし)"
+NEVER_SYNCED_LABEL = "まだ"
+BACKUP_REMOVAL_NOTE = (
+    "アプリの更新のときに作ったデータの控え(encounters.db.backup)も、一緒に削除します。"
+)
 
 # 試合の一覧の各列の説明。CLI では試合の一覧の下と search --help に、GUI では一覧の下に出す
 ENCOUNTER_LEGEND_LINES = [
@@ -42,6 +51,11 @@ ENCOUNTER_LEGEND_LINES = [
 def formatDtm(value: str) -> str:
     """保存した日時(オフセット付き)を、そのオフセットのまま「年-月-日 時:分」で表示する。"""
     return datetime.fromisoformat(value).strftime("%Y-%m-%d %H:%M")
+
+
+def formatLastSync(value: str | None) -> str:
+    """アカウントの一覧に出す、最終同期の日時。"""
+    return NEVER_SYNCED_LABEL if value is None else formatDtm(value)
 
 
 def formatMode(matching_mode: int) -> str:
@@ -90,6 +104,63 @@ def formatElapsed(since: datetime, now: datetime) -> str:
     if seconds < 86400:
         return f"{int(seconds // 3600)}時間前"
     return f"{int(seconds // 86400)}日前"
+
+
+def describeStaleAccounts(accounts: Sequence[Account], now: datetime) -> str | None:
+    """最終同期から80日を超えたアカウントがあれば、取得を促す文を返す。なければ None。
+
+    アカウントが2つ以上あれば、どのアカウントのことかも書く。日数の文は、いちばん古いものに合わせる。
+    """
+    stale: list[tuple[datetime, Account, str]] = []
+    for account in accounts:
+        if account.last_sync_at is None:
+            continue
+        last_sync = datetime.fromisoformat(account.last_sync_at)
+        message = describeStaleSync(last_sync, now)
+        if message is not None:
+            stale.append((last_sync, account, message))
+    if not stale:
+        return None
+    _last_sync, _account, message = min(stale, key=lambda item: item[0])
+    if len(accounts) == 1:
+        return message
+    names = "、".join(formatAccountName(account.nickname) for _dtm, account, _message in stale)
+    return f"{names}: {message}"
+
+
+def formatAccountName(nickname: str | None) -> str:
+    return nickname if nickname is not None else NO_NICKNAME_LABEL
+
+
+def describeAccountRemoval(removal: AccountRemoval) -> str:
+    """アカウントを削除する前の確認の文。"""
+    name = formatAccountName(removal.nickname)
+    if removal.game_count == 0:
+        lines = [f"「{name}」を一覧から削除します。保存した試合はありません。"]
+    else:
+        lines = [
+            f"「{name}」と、その試合 {removal.game_count} 件を削除します。"
+            "自分の成績と参加者も消えます。元に戻せません。"
+        ]
+    if removal.shared_count:
+        lines.append(
+            f"このうち {removal.shared_count} 件は、ほかのアカウントも出ていた試合なので、"
+            "そちらの分は残します。"
+        )
+    if removal.unrecoverable_count:
+        lines.append(
+            f"{removal.unrecoverable_count} 件は{API_HISTORY_DAYS}日より前の試合なので、"
+            "追加し直して同期しても戻りません。"
+        )
+    if removal.has_backup:
+        lines.append(BACKUP_REMOVAL_NOTE)
+    return "\n".join(lines)
+
+
+def describeAccountRemoved(removal: AccountRemoval) -> str:
+    """アカウントを削除した後の文。"""
+    name = formatAccountName(removal.nickname)
+    return f"「{name}」と、その試合 {removal.game_count} 件を削除しました"
 
 
 def describeStaleSync(last_sync: datetime, now: datetime) -> str | None:
@@ -164,9 +235,7 @@ def describeDeletionConfirmation(summary: DeletionSummary) -> str:
         )
     lines.append("「最新の情報を取得」では、削除した試合は取り直しません。")
     if summary.has_backup:
-        lines.append(
-            "アプリの更新のときに作ったデータの控え(encounters.db.backup)も、一緒に削除します。"
-        )
+        lines.append(BACKUP_REMOVAL_NOTE)
     return "\n".join(lines)
 
 

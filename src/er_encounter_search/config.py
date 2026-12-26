@@ -39,6 +39,8 @@ from er_encounter_search.setting_items import (
     settingField,
 )
 
+# 前の版の設定の項目(自分の名前)。DB のアカウントに移すまで残す(core/accounts.py)
+LEGACY_NICKNAME_KEY = "my_nickname"
 APP_DIR_NAME = "er_encounter_search"
 CONFIG_FILE_NAME = "config.json"
 # JSON として読めなかった設定ファイルを、残しておくときの名前
@@ -87,16 +89,6 @@ class AppConfig:
     config コマンドは、この定義を順に見て動く。
     """
 
-    my_nickname: str | None = settingField(
-        None,
-        TextItem(
-            label="自分のニックネーム",
-            note="ゲーム内の今の名前を、大文字と小文字も含めて正確に入力してください",
-            required_message="「自分のニックネーム」を入力してください",
-            cli_help="自分の現在のニックネーム",
-            is_private=True,
-        ),
-    )
     rate_per_sec: float = settingField(
         1.0,
         NumberItem(
@@ -141,6 +133,8 @@ class AppConfig:
     )
     # このアプリが知らない項目。保存するときに、そのまま書き戻す
     extras: dict[str, object] = field(default_factory=dict)
+    # 前の版の設定ファイルにあった自分の名前。DB に移すまでは、保存するときに書き戻す
+    legacy_nickname: str | None = None
     # 読み込んだときに直したこと。1つが1文。値そのものは入れない
     problems: tuple[str, ...] = field(default=(), compare=False)
 
@@ -281,7 +275,10 @@ def loadConfig(path: Path) -> AppConfig:
 
     config = AppConfig()
     problems: list[str] = []
-    known_names = set(RETIRED_KEYS)
+    known_names = {*RETIRED_KEYS, LEGACY_NICKNAME_KEY}
+    nickname = raw.get(LEGACY_NICKNAME_KEY)
+    if isinstance(nickname, str):
+        config.legacy_nickname = nickname.strip() or None
     for name, item in iterSettings(config):
         known_names.add(name)
         if name not in raw:
@@ -315,7 +312,16 @@ def saveConfig(config: AppConfig, path: Path) -> None:
     if path.exists() and _readConfigObject(path) is None:
         path.replace(path.with_name(BROKEN_CONFIG_FILE_NAME))
     values = {name: getattr(config, name) for name, _item in iterSettings(config)}
+    if config.legacy_nickname is not None:
+        values[LEGACY_NICKNAME_KEY] = config.legacy_nickname
     _writeJsonAtomically(path, {**values, **config.extras})
+
+
+def dropLegacyNickname(path: Path) -> None:
+    """設定ファイルから、前の版の自分の名前だけを消す。ほかの項目は、不正な値もそのまま残す。"""
+    raw = _readConfigObject(path) if path.exists() else None
+    if raw is not None and raw.pop(LEGACY_NICKNAME_KEY, None) is not None:
+        _writeJsonAtomically(path, raw)
 
 
 def _readKeyFile(path: Path) -> str | None:

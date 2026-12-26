@@ -191,9 +191,9 @@ def testCandidatesAreRebuiltOnlyWhenTheDbChanges(app, isolated, monkeypatch):
     rebuilt: list[bool] = []
     original = search_tab.listEncounterCharacters
 
-    def count(conn, *, exclude_bots):
+    def count(conn, *, account_id, exclude_bots):
         rebuilt.append(exclude_bots)
-        return original(conn, exclude_bots=exclude_bots)
+        return original(conn, account_id=account_id, exclude_bots=exclude_bots)
 
     monkeypatch.setattr(search_tab, "listEncounterCharacters", count)
     for text in ("ジ", "ジャ", "ジャン"):

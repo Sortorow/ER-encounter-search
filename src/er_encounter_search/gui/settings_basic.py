@@ -189,12 +189,6 @@ class BasicSection:
         elif note:
             layout.addNote(note)
 
-    def focusFirst(self) -> None:
-        """初めの入力欄に、カーソルを置く。"""
-        first_field = next(iter(self.fields.values()), None)
-        if first_field is not None:
-            first_field.widget.focus_set()
-
     def form(self) -> SettingsForm:
         return {name: field.get() for name, field in self.fields.items()}
 

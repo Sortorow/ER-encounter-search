@@ -10,6 +10,7 @@ from er_encounter_search.api.errors import (
     ApiResponseError,
 )
 from er_encounter_search.config import ApiKeyNotFoundError, ConfigError
+from er_encounter_search.core.accounts import listNamedAccounts
 from er_encounter_search.core.encounter_sync import EncounterProgress, EncounterSyncResult
 from er_encounter_search.core.game_names import NAMES_UNCHANGED, NAMES_UPDATED
 from er_encounter_search.core.my_games_sync import (
@@ -18,6 +19,7 @@ from er_encounter_search.core.my_games_sync import (
     MyNicknameNotFoundError,
 )
 from er_encounter_search.core.sync_all import (
+    AccountSyncStarted,
     GameNamesOutcome,
     SyncStepStarted,
     describeSyncError,
@@ -35,6 +37,7 @@ from fakes import (
     makeClient,
     makeFixtureServer,
 )
+from game_data import useAccount
 
 # tests/fixtures/l10n_sample.txt から取り出せる名前の件数
 SAMPLE_COUNTS = {
@@ -68,10 +71,11 @@ def runSync(server, conn, downloads, **kwargs):
     """syncAll を実行し、(結果, 通知された値の一覧) を返す。"""
     events = []
     on_event = kwargs.pop("on_event", events.append)
+    if not listNamedAccounts(conn):
+        useAccount(conn, FIXTURE_MY_NICKNAME)
     result = syncAll(
         makeClient(server),
         conn,
-        my_nickname=kwargs.pop("my_nickname", FIXTURE_MY_NICKNAME),
         target_modes=[2, 3],
         full=kwargs.pop("full", False),
         session_factory=lambda: downloads,
@@ -90,6 +94,7 @@ def testRunsThreeStepsInOrder(server, conn, downloads):
         SyncStepStarted,
         GameNamesOutcome,
         SyncStepStarted,
+        AccountSyncStarted,
         MyGamesProgress,
         MyGamesProgress,
         MyGamesSyncResult,
@@ -103,7 +108,8 @@ def testRunsThreeStepsInOrder(server, conn, downloads):
 
     assert result.cancelled is False
     assert result.names == GameNamesOutcome(NAMES_UPDATED, SAMPLE_COUNTS)
-    assert len(result.my_games.new_game_ids) == 20
+    assert [name for name, _games in result.my_games] == [FIXTURE_MY_NICKNAME]
+    assert len(result.my_games[0][1].new_game_ids) == 20
     assert (result.encounters.completed, result.encounters.failed) == (2, 17)
     assert participant_repo.countEncounters(conn) == 43
     assert name_repo.countCharacterNames(conn) == 11
@@ -200,8 +206,9 @@ def testRateLimitAtCharacterNamesStops(server, conn, downloads):
 
 
 def testNicknameNotFoundStopsAfterNames(server, conn, downloads):
+    useAccount(conn, "Nobody")
     with pytest.raises(MyNicknameNotFoundError):
-        runSync(server, conn, downloads, my_nickname="Nobody")
+        runSync(server, conn, downloads)
     # 名前の手順は終わっている
     assert name_repo.countCharacterNames(conn) == 11
 
@@ -209,7 +216,7 @@ def testNicknameNotFoundStopsAfterNames(server, conn, downloads):
 def testCancelBeforeStartMakesNoRequests(server, conn, downloads):
     result, events = runSync(server, conn, downloads, should_cancel=lambda: True)
     assert result.cancelled is True
-    assert (result.names, result.my_games, result.encounters) == (None, None, None)
+    assert (result.names, result.my_games, result.encounters) == (None, (), None)
     assert events == []
     assert server.requests == []
 
@@ -228,8 +235,9 @@ def testCancelDuringMyGamesSkipsDetails(server, conn, downloads):
     )
     assert result.cancelled is True
     # 1ページ目の後で止まり、2ページ目と試合詳細は取得しない
-    assert result.my_games.cancelled is True
-    assert result.my_games.pages_read == 1
+    [(_nickname, games)] = result.my_games
+    assert games.cancelled is True
+    assert games.pages_read == 1
     assert result.encounters is None
     assert server.countRequests("/v1/games/") == 0
     assert not any(isinstance(event, SyncStepStarted) and event.index == 3 for event in events)
@@ -262,7 +270,11 @@ def testEventsDoNotContainApiKey(server, conn, downloads):
     [
         (ConfigError("設定が変"), "設定が変"),
         (ApiKeyNotFoundError("APIキーが見つかりません"), "APIキーが見つかりません"),
-        (MyNicknameNotFoundError("見つかりません"), "見つかりません"),
+        (
+            MyNicknameNotFoundError("Me"),
+            "ニックネーム 'Me' が見つかりません。ニックネームが変わっていないか確認してください"
+            "(メンテナンス中の可能性もあります)",
+        ),
         (ApiAuthError("403"), "認証エラー: 403"),
         (ApiRateLimitError("429"), "レート制限: 429。時間をおいて再実行してください"),
         (ApiError("通信エラー"), "API エラー: 通信エラー。保存済みの分は残っています"),

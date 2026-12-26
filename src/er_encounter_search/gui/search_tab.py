@@ -6,13 +6,16 @@
 - 左に見つかった人、右にその人と同じだった試合を出す。
 - 左の表は、見出しをクリックすると並べ替える。並べ替えは検索のクエリの中で行う(上限の200人で
   切る前に並べるため)。完全一致の名前は、並べ替えても先頭に残す(PLAN.md 4.3節)。
+- アカウントが2つ以上あれば、すべてのアカウントの試合から探し、右の表に「アカウント」の列を出す。
+  「表示中のアカウントだけ」を付けると、上の段で選んだアカウントの試合だけから探す。
 - 右の試合をダブルクリックするか Enter を押すと、「試合の履歴」のタブでその試合を開く
-  (docs/PLAN_STATS.md 3.1節)。
+  (docs/PLAN_STATS.md 3.1節)。別のアカウントの試合なら、表示中のアカウントもそちらに切り替わる。
 """
 
 import sqlite3
 import tkinter as tk
 from collections.abc import Callable
+from tkinter import font as tkfont
 from tkinter import ttk
 
 from er_encounter_search.config import AppConfig
@@ -44,6 +47,7 @@ from er_encounter_search.store.participant_repo import (
     SORT_ENEMY,
     SORT_LAST_MET,
     SORT_NICKNAME,
+    EncounterDetail,
     PlayerSummary,
 )
 
@@ -72,17 +76,27 @@ DETAIL_COLUMNS: tuple[ColumnSpec, ...] = (
     ("rank", "順位", "#10", "w"),
     ("my_rank", "自分の順位", "#10", "w"),
     ("party", "参加形態", "3人組", "w"),
+    # アカウントが2つ以上あるときだけ、いちばん左に出す
+    ("account", "アカウント", "MyPlayer00", "w"),
 )
+DETAIL_ORDER = tuple(name for name, *_ in DETAIL_COLUMNS if name != "account")
+# アカウントの列を出したときの、ニックネームの列の幅の下限(「0」の文字の数)
+MIN_NICKNAME_WIDTH = 12
 
 NO_DATA_MESSAGE = "参加者のデータがありません。「同期」を押してください"
 EMPTY_QUERY_MESSAGE = (
     "「ニックネーム」か「キャラ」の一部を入れてください(全角と半角などは区別しません)"
 )
+# アカウントが2つ以上あるときの短い文。「アカウント」の列の分だけ左の表が狭いので、長いと切れる
+SHORT_EMPTY_QUERY_MESSAGE = "「ニックネーム」か「キャラ」の一部を入れてください"
 NO_CHARACTER_MESSAGE = "「キャラ」の欄に合うキャラがいません"
 NO_SELECTION_MESSAGE = "左の一覧で人を選ぶと、その人と同じだった試合を表示します"
 OPEN_GAME_HINT = (
     "右の試合をダブルクリック(または Enter)すると、「試合の履歴」で参加者全員を表示します"
 )
+# 「表示中のアカウントだけ」を出したときの、短い案内(1行に収めるため)
+SHORT_OPEN_GAME_HINT = "試合をダブルクリック(または Enter)で、「試合の履歴」を開きます"
+ONLY_CURRENT_LABEL = "表示中のアカウントだけ"
 NAMES_MISSING_MESSAGE = (
     "キャラクター名をまだ取得していないので、番号で表示しています。「同期」を押すと名前を取得します"
 )
@@ -100,18 +114,26 @@ class SearchTab:
         parent: ttk.Notebook,
         *,
         get_conn: Callable[[], sqlite3.Connection | None],
+        get_account_id: Callable[[], int],
         get_config: Callable[[], AppConfig],
-        on_open_game: Callable[[int], None] | None = None,
+        on_open_game: Callable[[int, int], None] | None = None,
     ):
         self._get_conn = get_conn
+        self._get_account_id = get_account_id
         self._get_config = get_config
-        # 試合を開く操作で呼ぶ関数(引数は game_id)。None なら何もしない
+        # 試合を開く操作で呼ぶ関数(引数は game_id と account_id)。None なら何もしない
         self._on_open_game = on_open_game
         self._search_after_id: str | None = None
         self._summaries: list[PlayerSummary] = []
-        # キャラの欄の候補(参加者が使っていたキャラ)と、候補を作ったときの DB の版と bot の設定
+        self._details: list[EncounterDetail] = []
+        # 自分のアカウントの番号と名前
+        self._account_names: dict[int, str] = {}
+        # 「アカウント」の列を出すために、左の表から移した幅
+        self._account_shift = 0
+        # キャラの欄の候補(参加者が使っていたキャラ)と、候補を作ったときの DB の版、アカウント、
+        # bot の設定
         self._characters: list[CharacterChoice] = []
-        self._characters_key: tuple[int, bool] | None = None
+        self._characters_key: tuple[int, int | None, bool] | None = None
         self._selected_nickname: str | None = None
         self.frame = ttk.Frame(parent, padding=(8, 8, 8, 4))
         self._buildWidgets()
@@ -124,7 +146,7 @@ class SearchTab:
         # 上: 検索欄。右の空いたところに、試合を開く操作の案内(行を増やさないように、ここに置く)
         query_row = ttk.Frame(frame)
         query_row.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        query_row.columnconfigure(4, weight=1)
+        query_row.columnconfigure(5, weight=1)
         ttk.Label(query_row, text="ニックネーム:").grid(row=0, column=0, padx=(0, 4))
         self.query_var = tk.StringVar()
         self.query_entry = ttk.Entry(
@@ -143,11 +165,24 @@ class SearchTab:
         self.character_input.entry.grid(row=0, column=3)
         self.character_var = self.character_input.variable
         self.character_var.trace_add("write", self.onQueryChanged)
-        ttk.Label(query_row, text=OPEN_GAME_HINT).grid(row=0, column=4, sticky="e", padx=(12, 0))
+        self.only_current_var = tk.BooleanVar(value=False)
+        self.only_current_check = ttk.Checkbutton(
+            query_row,
+            text=ONLY_CURRENT_LABEL,
+            variable=self.only_current_var,
+            command=self.runSearch,
+        )
+        self.only_current_check.grid(row=0, column=4, padx=(12, 0))
+        self.only_current_check.grid_remove()
+        self.open_hint_var = tk.StringVar(value=OPEN_GAME_HINT)
+        ttk.Label(query_row, textvariable=self.open_hint_var).grid(
+            row=0, column=5, sticky="e", padx=(12, 0)
+        )
 
         # 下: 左に見つかった人、右にその人と同じだった試合
         paned = ttk.Panedwindow(frame, orient="horizontal")
         paned.grid(row=1, column=0, sticky="nsew")
+        self._paned = paned
         left = ttk.Frame(paned, padding=(0, 0, 6, 0))
         right = ttk.Frame(paned, padding=(6, 0, 0, 0))
         paned.add(left, weight=2)
@@ -181,6 +216,8 @@ class SearchTab:
         self.detail_tree = makeTree(
             right, DETAIL_COLUMNS, row=1, stretch={name for name, *_ in DETAIL_COLUMNS}
         )
+        self.detail_tree.configure(displaycolumns=DETAIL_ORDER)
+        self._account_width = int(self.detail_tree.column("account", "width"))
         self.detail_tree.bind("<Double-1>", self.onDetailActivate)
         self.detail_tree.bind("<Return>", self.onDetailActivate)
         ttk.Label(right, text="\n".join(ENCOUNTER_LEGEND_LINES), justify="left").grid(
@@ -199,6 +236,44 @@ class SearchTab:
         self.runSearch()
         self.refreshNamesHint()
 
+    def setAccounts(self, names: dict[int, str]) -> None:
+        """自分のアカウントの番号と名前を受け取る。2つ以上なら、絞り込みと「アカウント」の列を出す。"""
+        was_multiple, is_multiple = len(self._account_names) > 1, len(names) > 1
+        self._account_names = dict(names)
+        if was_multiple == is_multiple:
+            return
+        if is_multiple:
+            self.only_current_check.grid()
+        else:
+            self.only_current_check.grid_remove()
+            self.only_current_var.set(False)
+        self.open_hint_var.set(SHORT_OPEN_GAME_HINT if is_multiple else OPEN_GAME_HINT)
+        self._showAccountColumn(is_multiple)
+
+    def _showAccountColumn(self, shown: bool) -> None:
+        """右の表の「アカウント」の列を出し入れする。
+
+        ウィンドウの幅を変えないように、左の表の「ニックネーム」の列を狭くした分だけを、この列の幅に
+        する。左右の境目も、その分だけ動かす。
+        """
+        nickname_width = self.summary_tree.column(SORT_NICKNAME, "width")
+        if shown:
+            lowest = tkfont.nametofont("TkDefaultFont").measure("0") * MIN_NICKNAME_WIDTH
+            self._account_shift = max(0, min(self._account_width, nickname_width - lowest))
+            self.detail_tree.column("account", width=self._account_shift)
+        change = -self._account_shift if shown else self._account_shift
+        sash = self._paned.sashpos(0) if self._paned.winfo_ismapped() else None
+        self.summary_tree.column(SORT_NICKNAME, width=nickname_width + change)
+        self.detail_tree.configure(
+            displaycolumns=("account", *DETAIL_ORDER) if shown else DETAIL_ORDER
+        )
+        if sash is not None:
+            self._paned.sashpos(0, sash + change)
+
+    def _searchAccountId(self) -> int | None:
+        """探す対象のアカウント。None なら、すべてのアカウント。"""
+        return self._get_account_id() if self.only_current_var.get() else None
+
     def refreshNamesHint(self) -> None:
         conn = self._get_conn()
         missing = conn is not None and name_repo.countCharacterNames(conn) == 0
@@ -208,6 +283,7 @@ class SearchTab:
         """DB を開けない間は、入力できないようにする。"""
         self.query_entry.configure(state="normal" if enabled else "disabled")
         self.character_input.setEnabled(enabled)
+        self.only_current_check.configure(state="normal" if enabled else "disabled")
 
     def cancelPending(self) -> None:
         """待っている検索を取り消す(ウィンドウを閉じる前に呼ぶ)。"""
@@ -233,9 +309,12 @@ class SearchTab:
         文字を打つたびに作り直すと、試合が増えるほど検索が遅くなるため。この画面の接続が DB を
         書き換えた後(データの削除など)と、接続を開き直した後は、refresh が作り直させる。
         """
-        key = (readDataVersion(conn), exclude_bots)
+        account_id = self._searchAccountId()
+        key = (readDataVersion(conn), account_id, exclude_bots)
         if key != self._characters_key:
-            self._characters = listEncounterCharacters(conn, exclude_bots=exclude_bots)
+            self._characters = listEncounterCharacters(
+                conn, account_id=account_id, exclude_bots=exclude_bots
+            )
             self._characters_key = key
 
     def runSearch(self) -> None:
@@ -246,6 +325,7 @@ class SearchTab:
         exclude_bots = self._get_config().exclude_bots
         self._refreshCharacters(conn, exclude_bots=exclude_bots)
         query = self.query_var.get()
+        is_narrow = len(self._account_names) > 1
         if participant_repo.countEncounters(conn) == 0:
             self.result_var.set(NO_DATA_MESSAGE)
             self._showSummaries([])
@@ -253,7 +333,7 @@ class SearchTab:
         character_nums = resolveCharacterFilter(self._characters, self.character_var.get())
         has_nickname = bool(normalizeNickname(query))
         if character_nums is None and not has_nickname:
-            self.result_var.set(EMPTY_QUERY_MESSAGE)
+            self.result_var.set(SHORT_EMPTY_QUERY_MESSAGE if is_narrow else EMPTY_QUERY_MESSAGE)
             self._showSummaries([])
             return
         if character_nums == ():
@@ -264,6 +344,7 @@ class SearchTab:
         found = searchPlayers(
             conn,
             query,
+            account_id=self._searchAccountId(),
             exclude_bots=exclude_bots,
             limit=SEARCH_LIMIT + 1,
             character_nums=character_nums,
@@ -274,14 +355,14 @@ class SearchTab:
         if not summaries:
             self.result_var.set(f"見つかりませんでした({bot_note})")
         elif len(found) > SEARCH_LIMIT:
-            self.result_var.set(
-                f"上位 {SEARCH_LIMIT} 人を表示しています({bot_note})。文字を足すと絞り込めます"
-            )
+            top = f"上位 {SEARCH_LIMIT} 人{'' if is_narrow else 'を表示しています'}"
+            self.result_var.set(f"{top}({bot_note})。文字を足すと絞り込めます")
         else:
-            notes = [bot_note, "完全一致の名前が先頭" if has_nickname else "最後に会った順"]
+            exact_note = "完全一致が先頭" if is_narrow else "完全一致の名前が先頭"
+            notes = [bot_note, exact_note if has_nickname else "最後に会った順"]
             if character_nums is not None:
                 # 左の回数は、そのキャラの試合だけ。右には、その人とのすべての試合を出す
-                notes.append("回数はそのキャラの試合")
+                notes.append("回数はそのキャラ" if is_narrow else "回数はそのキャラの試合")
             self.result_var.set(f"{len(summaries)} 人({'。'.join(notes)})")
         self._showSummaries(summaries)
 
@@ -344,16 +425,19 @@ class SearchTab:
             return
         self._selected_nickname = nickname
         details = participant_repo.listEncounters(
-            conn, nickname, exclude_bots=self._get_config().exclude_bots
+            conn,
+            nickname,
+            account_id=self._searchAccountId(),
+            exclude_bots=self._get_config().exclude_bots,
         )
+        self._details = details
         tree = self.detail_tree
         tree.delete(*tree.get_children())
-        for detail in details:
-            # 同じ人と同じ試合は1件だけなので、game_id を行の名前にする(試合を開くときに使う)
+        for index, detail in enumerate(details):
             tree.insert(
                 "",
                 "end",
-                iid=str(detail.game_id),
+                iid=str(index),
                 values=(
                     formatDtm(detail.start_dtm),
                     formatMode(detail.matching_mode),
@@ -362,6 +446,7 @@ class SearchTab:
                     formatRank(detail.game_rank),
                     formatRank(detail.my_game_rank),
                     formatParty(detail.pre_made),
+                    self._account_names.get(detail.account_id, ""),
                 ),
             )
         self.detail_title_var.set(f"{nickname} と同じだった試合({len(details)} 件、新しい順)")
@@ -379,13 +464,14 @@ class SearchTab:
         if not selection or self._on_open_game is None:
             return None
         try:
-            game_id = int(selection[0])
-        except ValueError:
+            detail = self._details[int(selection[0])]
+        except ValueError, IndexError:
             return None
-        self._on_open_game(game_id)
+        self._on_open_game(detail.game_id, detail.account_id)
         return "break"
 
     def _clearDetails(self) -> None:
         self._selected_nickname = None
+        self._details = []
         self.detail_tree.delete(*self.detail_tree.get_children())
         self.detail_title_var.set(NO_SELECTION_MESSAGE)

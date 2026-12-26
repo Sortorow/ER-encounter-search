@@ -35,6 +35,7 @@ from er_encounter_search.api.client import ErApiClient
 from er_encounter_search.api.errors import ApiResponseError
 from er_encounter_search.api.models import UserGameRow
 from er_encounter_search.store import account_repo, game_repo, meta_repo
+from er_encounter_search.store.account_repo import Account
 from er_encounter_search.store.db import transaction
 from er_encounter_search.time_util import nowIso
 
@@ -45,7 +46,14 @@ logger = logging.getLogger(__name__)
 
 
 class MyNicknameNotFoundError(Exception):
-    """設定にある自分のニックネームで userId を取得できない。"""
+    """自分のアカウントのニックネームで userId を取得できない。"""
+
+    def __init__(self, nickname: str):
+        super().__init__(
+            f"ニックネーム {nickname!r} が見つかりません。"
+            "ニックネームが変わっていないか確認してください(メンテナンス中の可能性もあります)"
+        )
+        self.nickname = nickname
 
 
 @dataclass(frozen=True)
@@ -131,13 +139,14 @@ def _planPage(
     conn: sqlite3.Connection,
     rows: list[UserGameRow],
     *,
+    account_id: int,
     full: bool,
     deleted_before: datetime | None,
 ) -> _PagePlan:
     """1ページの行を、保存する前の DB と比べて分ける。"""
     page_ids = {row.game_id for row in rows}
-    existing_ids = game_repo.findExistingGameIds(conn, page_ids)
-    current_stats_ids = game_repo.findGameIdsWithCurrentStats(conn, page_ids)
+    existing_ids = game_repo.findExistingGameIds(conn, page_ids, account_id=account_id)
+    current_stats_ids = game_repo.findGameIdsWithCurrentStats(conn, page_ids, account_id=account_id)
     unknown_rows = [row for row in rows if row.game_id not in existing_ids]
     kept_rows = [row for row in unknown_rows if not _isBefore(row.start_dtm, deleted_before)]
     return _PagePlan(
@@ -156,30 +165,27 @@ def _planPage(
 def syncMyGames(
     client: ErApiClient,
     conn: sqlite3.Connection,
-    my_nickname: str,
+    account: Account,
     *,
     full: bool = False,
     should_cancel: Callable[[], bool] = lambda: False,
     on_progress: Callable[[MyGamesProgress], None] | None = None,
     now: Callable[[], str] = nowIso,
 ) -> MyGamesSyncResult:
-    """自分の試合一覧を取得し、新しい試合を保存する。
+    """1つのアカウントの試合一覧を取得し、新しい試合を保存する。account は、名前のあるもの。
 
     full が True なら最後のページまで読み、削除した範囲の試合も取り直す(モジュールの説明を参照)。
     キャンセルはページの合間で受け付ける。中断しても、そのページまでの行は保存されている。
     API のエラーはそのまま送出する(それまでに保存したページは残る)。
     """
-    user_id = client.getUserId(my_nickname)
+    account_id, nickname = account.account_id, account.nickname
+    if nickname is None:
+        raise ValueError("名前のないアカウントは同期できません")
+    user_id = client.getUserId(nickname)
     if user_id is None:
-        raise MyNicknameNotFoundError(
-            f"ニックネーム {my_nickname!r} が見つかりません。"
-            "ニックネームが変わっていないか確認してください(メンテナンス中の可能性もあります)"
-        )
+        raise MyNicknameNotFoundError(nickname)
 
     read_version = _readVersion()
-    account = account_repo.loadAccount(conn)
-    if account.nickname != my_nickname:
-        account_repo.setAccountValue(conn, "nickname", my_nickname)
     backfill_done = account.list_read_version == read_version
     deleted_before = (
         datetime.fromisoformat(account.deleted_before)
@@ -209,7 +215,9 @@ def syncMyGames(
                 page.skipped,
                 page.first_error,
             )
-        plan = _planPage(conn, page.rows, full=full, deleted_before=deleted_before)
+        plan = _planPage(
+            conn, page.rows, account_id=account_id, full=full, deleted_before=deleted_before
+        )
         if full:
             totals.restored_count += plan.deleted_count
         else:
@@ -217,11 +225,11 @@ def syncMyGames(
         fetched_at = now()
         with transaction(conn):
             totals.new_game_ids.extend(
-                game_repo.insertMyGames(conn, plan.new_rows, fetched_at=fetched_at)
+                game_repo.insertMyGames(conn, plan.new_rows, fetched_at, account_id=account_id)
             )
-            game_repo.saveMyGameStats(conn, plan.new_rows, fetched_at=fetched_at)
+            game_repo.saveMyGameStats(conn, plan.new_rows, fetched_at, account_id=account_id)
             totals.stats_filled += game_repo.saveMyGameStats(
-                conn, plan.fill_rows, fetched_at=fetched_at
+                conn, plan.fill_rows, fetched_at, account_id=account_id
             )
             meta_repo.recordUnknownFields(conn, page.unknown_fields)
 
@@ -240,10 +248,12 @@ def syncMyGames(
     with transaction(conn):
         if read_to_end:
             # ここに来るのは最後のページまで読み切ったときだけ
-            account_repo.setAccountValue(conn, "list_read_version", read_version)
+            account_repo.setAccountValue(
+                conn, "list_read_version", read_version, account_id=account_id
+            )
             backfill_done = True
         if full:
             # API が返す分はすべて取り直したので、削除した範囲の記録は要らない
-            account_repo.setAccountValue(conn, "deleted_before", None)
-        account_repo.setAccountValue(conn, "last_sync_at", now())
+            account_repo.setAccountValue(conn, "deleted_before", None, account_id=account_id)
+        account_repo.setAccountValue(conn, "last_sync_at", now(), account_id=account_id)
     return totals.toResult(cancelled=False, backfill_done=backfill_done)

@@ -197,6 +197,11 @@ class FakeErServer:
         # n 回目(1始まり)のリクエストで、代わりに返す応答
         self.overrides: dict[int, TransportResponse | Callable[[], TransportResponse]] = {}
 
+    def addNickname(self, nickname: str, games: list[dict[str, Any]]) -> None:
+        """検索で見つかるアカウントを足す。"""
+        self.games_by_nickname[nickname] = games
+        self.user_ids[nickname] = f"uid/{len(self.user_ids)}+tmp"
+
     def get(self, url: str, headers: dict[str, str], timeout: float) -> TransportResponse:
         self.requests.append(url)
         override = self.overrides.get(len(self.requests))
@@ -295,6 +300,19 @@ def makeFixtureServer(*, only_detailed: bool = False) -> FakeErServer:
     if only_detailed:
         rows = [row for row in rows if row["gameId"] in details]
     return FakeErServer({FIXTURE_MY_NICKNAME: rows}, game_details=details)
+
+
+def makeSubAccountRows(nickname: str, own_game_id: int) -> list[dict[str, Any]]:
+    """2つ目の自分のアカウントの試合一覧。Rank のフィクスチャの試合と、そのアカウントだけの1試合。
+
+    nickname は、Rank のフィクスチャの参加者の1人。own_game_id の試合詳細はない(404 になる)。
+    """
+    rows = loadFixture("game_rank.json")["userGames"]
+    seat = next(row for row in rows if row["nickname"] == nickname)
+    keys = ("nickname", "teamNumber", "gameRank", "characterNum", "startDtm", "matchingMode")
+    shared = makeGameRow(FIXTURE_RANK_GAME_ID, **{key: seat[key] for key in keys})
+    own = makeGameRow(own_game_id, nickname=nickname, matchingMode=2)
+    return [own, shared]
 
 
 class HookedTransport:

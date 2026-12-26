@@ -75,7 +75,7 @@ def testNewItemWorksInTheSettingsWindow(extended, tmp_path):
     try:
         dialog = SettingsDialog(
             root,
-            config=ExtendedConfig(my_nickname="偽の名前"),
+            config=ExtendedConfig(),
             data_dir=extended.parent,
             default_data_dir=extended.parent,
             app_dir=tmp_path,
@@ -84,8 +84,8 @@ def testNewItemWorksInTheSettingsWindow(extended, tmp_path):
         dialog.window.withdraw()
         labels = [
             str(child.cget("text"))
-            for frame in dialog.window.winfo_children()
-            for child in frame.winfo_children()
+            for page in dialog.notebook.winfo_children()
+            for child in page.winfo_children()
             if isinstance(child, ttk.Label | ttk.Checkbutton)
         ]
         assert "ヒントを出す" in labels and "最少の試合数:" in labels
@@ -104,7 +104,7 @@ def testNewItemWorksInTheSettingsWindow(extended, tmp_path):
 
 def testEveryItemOfAppConfigRoundTrips():
     # 既定値は、設定ファイル、画面、どちらを通しても変わらない
-    config = AppConfig(my_nickname="偽の名前")
+    config = AppConfig()
     names = []
     for name, item in iterSettings(config):
         assert isinstance(item, SettingItem)
@@ -116,7 +116,6 @@ def testEveryItemOfAppConfigRoundTrips():
             assert item.fromCli(item.describe(value)) == value
         names.append(name)
     assert names == [
-        "my_nickname",
         "rate_per_sec",
         "target_modes",
         "api_key_file",

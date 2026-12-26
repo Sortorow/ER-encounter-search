@@ -24,6 +24,8 @@ from er_encounter_search.core.sync_all import (
     STEP_ENCOUNTERS,
     STEP_GAME_NAMES,
     STEP_MY_GAMES,
+    AccountNotFound,
+    AccountSyncStarted,
     GameNamesOutcome,
     SyncAllResult,
     SyncStepStarted,
@@ -39,6 +41,13 @@ DETAIL_PROGRESS_INTERVAL = 10
 
 NO_DETAILS_TEXT = "新しく取得する試合詳細はありません"
 PENDING_TEXT = "保留は進行中の試合です。次回の同期で取り直します"
+
+
+def _accountLabel(account: AccountSyncStarted) -> str:
+    """どのアカウントかを表す文。アカウントが1つだけなら空(今までと同じ文にする)。"""
+    if account.total == 1:
+        return ""
+    return f"{account.nickname}({account.index} / {account.total})"
 
 
 def _pagesRead(progress: MyGamesProgress) -> str:
@@ -74,6 +83,18 @@ def stepLines(step: SyncStepStarted) -> list[str]:
 def gameNamesLines(outcome: GameNamesOutcome) -> list[str]:
     # 失敗は警告として、手順の中の行と同じく字下げする
     return [f"  {outcome.describe()}" if outcome.has_warning else outcome.describe()]
+
+
+def accountStartedLines(account: AccountSyncStarted) -> list[str]:
+    label = _accountLabel(account)
+    return [f"  {label}"] if label else []
+
+
+def accountNotFoundLines(event: AccountNotFound) -> list[str]:
+    return [
+        f"  「{event.nickname}」が見つかりません。残りのアカウントを続けます"
+        "(名前を変えたときは、account --rename で直してください)"
+    ]
 
 
 def myGamesProgressLines(progress: MyGamesProgress) -> list[str]:
@@ -172,9 +193,10 @@ def stepStatus(step: SyncStepStarted, full: bool) -> str:
     return f"[{step.index}/{step.total}] {label}"
 
 
-def myGamesProgressStatus(progress: MyGamesProgress) -> str:
+def myGamesProgressStatus(progress: MyGamesProgress, account: AccountSyncStarted | None) -> str:
+    label = _accountLabel(account) if account is not None else ""
     return (
-        f"[{STEP_MY_GAMES}/{STEP_COUNT}] 自分の試合一覧: "
+        f"[{STEP_MY_GAMES}/{STEP_COUNT}] {label or '自分'}の試合一覧: "
         f"{_pagesRead(progress)}({_newGames(progress)})"
     )
 
@@ -209,27 +231,54 @@ def resultStatus(result: SyncAllResult, full: bool, notes: Sequence[str] = ()) -
         ]
     else:
         lines = ["同期が終わりました" if full else "最新の情報を取得しました"]
-    my_games, encounters = result.my_games, result.encounters
+    results = [games for _nickname, games in result.my_games]
+    encounters = result.encounters
     details: list[str] = []
-    if my_games is not None:
-        restored = (
-            f"(うち削除した範囲から {my_games.restored_count} 件)"
-            if my_games.restored_count
-            else ""
-        )
-        details.append(f"自分の試合: 新規 {len(my_games.new_game_ids)} 件{restored}")
-        if my_games.stats_filled:
-            details.append(f"成績を埋めた試合: {my_games.stats_filled} 件")
+    if results:
+        details.append(f"自分の試合: 新規 {_newGamesByAccount(result)}")
+        stats_filled = sum(games.stats_filled for games in results)
+        if stats_filled:
+            details.append(f"成績を埋めた試合: {stats_filled} 件")
     if encounters is not None:
         details.append(NO_DETAILS_TEXT if encounters.total == 0 else _detailCounts(encounters))
     if details:
         lines.append("、".join(details))
+    if result.missing:
+        lines.append(missingAccountsStatus(result.missing))
     if encounters is not None and encounters.pending:
         lines.append(PENDING_TEXT)
     unreadable = describeUnreadable(
-        my_games.unreadable_count if my_games is not None else 0,
+        sum(games.unreadable_count for games in results),
         encounters.unreadable_count if encounters is not None else 0,
     )
     if unreadable is not None:
         lines.append(unreadable)
     return "\n".join([*lines, *notes])
+
+
+def _newGamesByAccount(result: SyncAllResult) -> str:
+    """新しい試合の数。アカウントが2つ以上なら、新しい試合があったアカウントごとの数も添える。"""
+    results = [games for _nickname, games in result.my_games]
+    notes = []
+    restored = sum(games.restored_count for games in results)
+    if restored:
+        notes.append(f"うち削除した範囲から {restored} 件")
+    if len(result.my_games) + len(result.missing) > 1:
+        by_account = [
+            f"{nickname} {len(games.new_game_ids)} 件"
+            for nickname, games in result.my_games
+            if games.new_game_ids
+        ]
+        if by_account:
+            notes.append("、".join(by_account))
+    total = sum(len(games.new_game_ids) for games in results)
+    return f"{total} 件" + "".join(f"({note})" for note in notes)
+
+
+def missingAccountsStatus(nicknames: Sequence[str]) -> str:
+    """名前が見つからず、同期できなかったアカウントを知らせる文。"""
+    names = "".join(f"「{nickname}」" for nickname in nicknames)
+    return (
+        f"{names}は見つかりませんでした。"
+        "ゲーム内で名前を変えたときは、「設定」の「アカウント」で直してください"
+    )

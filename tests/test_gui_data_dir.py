@@ -22,7 +22,7 @@ from er_encounter_search.config import (
 )
 from er_encounter_search.gui.app import EncounterApp
 from er_encounter_search.gui.settings_dialog import SettingsDialog
-from er_encounter_search.store import db
+from er_encounter_search.store import account_repo, db
 from er_encounter_search.store.sync_lock import SYNC_LOCKED_MESSAGE, acquireSyncLock
 from game_data import addGame
 
@@ -104,13 +104,18 @@ def openSettings(app: EncounterApp) -> SettingsDialog:
 
 def addFakeData(games: int, nickname: str = FAKE_NICKNAME) -> None:
     """既定の保存先に、偽の設定と試合を入れておく(アプリを起動する前に呼ぶ)。"""
-    saveConfig(AppConfig(my_nickname=nickname), getConfigPath())
+    saveConfig(AppConfig(legacy_nickname=nickname), getConfigPath())
     conn = db.openDb(getDefaultDataDir() / "encounters.db")
     try:
         for game_id in range(1, games + 1):
             addGame(conn, game_id)
     finally:
         conn.close()
+
+
+def accountNames(app: EncounterApp) -> list[str | None]:
+    assert app.conn is not None
+    return [account.nickname for account in account_repo.listAccounts(app.conn)]
 
 
 def gameCount(app: EncounterApp) -> int:
@@ -155,7 +160,7 @@ def testMovingDataToAnotherFolder(isolated, tk_root):
     assert app.data_dir == new_dir
     assert app.db_path == new_dir / "encounters.db"
     assert gameCount(app) == 3
-    assert loadConfig(new_dir / "config.json").my_nickname == FAKE_NICKNAME
+    assert accountNames(app) == [FAKE_NICKNAME]
     # 元のフォルダには、保存先の記録だけが残る
     assert fileNames(default) == ["location.json"]
     assert json.loads(getLocationPath().read_text(encoding="utf-8")) == {"data_dir": str(new_dir)}
@@ -166,9 +171,9 @@ def testMovingDataToAnotherFolder(isolated, tk_root):
     assert str(dialog.default_dir_button["state"]) == "normal"
 
     # 保存すると、新しい保存先の設定ファイルに書く
-    dialog.fields["my_nickname"].set("偽の名前2")
+    dialog.fields["rate_per_sec"].set("0.5")
     dialog.save()
-    assert loadConfig(new_dir / "config.json").my_nickname == "偽の名前2"
+    assert loadConfig(new_dir / "config.json").rate_per_sec == 0.5
     assert fileNames(default) == ["location.json"]
 
     # 起動し直しても、新しい保存先を使う
@@ -212,7 +217,7 @@ def testFolderWithDataIsUsedNotOverwritten(isolated, tk_root):
     # 前に使っていたフォルダ(別の設定と、試合が1件の DB)
     other = isolated / "other"
     other.mkdir()
-    saveConfig(AppConfig(my_nickname="別の偽の名前", exclude_bots=False), other / "config.json")
+    saveConfig(AppConfig(legacy_nickname="別の偽の名前", exclude_bots=False), other / "config.json")
     conn = db.openDb(other / "encounters.db")
     addGame(conn, 99)
     conn.close()
@@ -224,8 +229,9 @@ def testFolderWithDataIsUsedNotOverwritten(isolated, tk_root):
     assert "上書きしません" in answers.questions[-1][1]
     assert app.data_dir == other
     assert gameCount(app) == 1
-    # 入力欄は、そのフォルダの設定で読み直す
-    assert dialog.fields["my_nickname"].get() == "別の偽の名前"
+    # アカウントの一覧と入力欄は、そのフォルダの内容で読み直す
+    assert accountNames(app) == ["別の偽の名前"]
+    assert dialog.accounts.tree.item("1", "values")[0] == "別の偽の名前"
     assert dialog.fields["exclude_bots"].get() is False
     assert dialog.data_dir_message_var.get() == (
         "保存先を変えました。そのフォルダにあったデータを使います"
@@ -261,10 +267,10 @@ def testUnsavedChangesAreMentionedAndReverted(isolated, tk_root):
     app = makeApp(tk_root, answers)
     dialog = openSettings(app)
 
-    dialog.fields["my_nickname"].set("まだ保存していない名前")
+    dialog.fields["rate_per_sec"].set("0.5")
     dialog.chooseDataDir()
     assert "まだ保存していない変更は、元に戻ります" in answers.questions[-1][1]
-    assert dialog.fields["my_nickname"].get() == FAKE_NICKNAME
+    assert dialog.fields["rate_per_sec"].get() == "1"
 
 
 def testChangeIsRefusedWhileAnotherProcessSyncs(isolated, tk_root):
@@ -406,7 +412,7 @@ def testUnopenableCurrentDataCanBeLeftForANewFolder(isolated, tk_root):
     # 開けなかったデータには触らない
     assert (getDefaultDataDir() / "encounters.db").exists()
     # ふつうの設定の画面を開ける
-    assert "my_nickname" in openSettings(app).fields
+    assert "rate_per_sec" in openSettings(app).fields
 
 
 def testMissingDataDirCanBeReplacedByAFolderWithData(isolated, tk_root):

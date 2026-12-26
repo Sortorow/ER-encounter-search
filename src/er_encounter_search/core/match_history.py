@@ -52,10 +52,13 @@ def _sortKey(participant: Participant) -> tuple[bool, int, int, int, str]:
     )
 
 
-def listParticipants(conn: sqlite3.Connection, game_id: int) -> list[Participant]:
-    """その試合の参加者全員(自分を含む)を、順位の順に返す。
+def listParticipants(
+    conn: sqlite3.Connection, game_id: int, *, account_id: int
+) -> list[Participant]:
+    """そのアカウントから見た、その試合の参加者全員(自分を含む)を、順位の順に返す。
 
     参加者を取得していない試合では、自分の行だけになる。
     試合がなければ空のリスト。
     """
-    return sorted(participant_repo.loadParticipants(conn, game_id), key=_sortKey)
+    participants = participant_repo.loadParticipants(conn, game_id, account_id=account_id)
+    return sorted(participants, key=_sortKey)

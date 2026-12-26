@@ -144,10 +144,12 @@ class HistoryTab:
         parent: ttk.Notebook,
         *,
         get_conn: Callable[[], sqlite3.Connection | None],
+        get_account_id: Callable[[], int],
         get_config: Callable[[], AppConfig],
         now: Callable[[], datetime],
     ):
         self._get_conn = get_conn
+        self._get_account_id = get_account_id
         self._get_config = get_config
         self._now = now
         self._game_list: list[GameListItem] = []
@@ -166,7 +168,12 @@ class HistoryTab:
         frame.rowconfigure(1, weight=1)
 
         # 上: 表示、絞り込み、試合の数
-        self.filter_bar = bar = FilterBar(frame, now=self._now, on_change=self.refresh)
+        self.filter_bar = bar = FilterBar(
+            frame,
+            get_account_id=self._get_account_id,
+            now=self._now,
+            on_change=self.refresh,
+        )
         bar.frame.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self.view_var = tk.StringVar(value=DEFAULT_VIEW_FILTER)
         self.view_combo = bar.addCombo(
@@ -279,7 +286,7 @@ class HistoryTab:
         試合が DB になければ(削除した後など)、何もせずに False を返す。
         """
         conn = self._get_conn()
-        if conn is None or game_repo.findMyGame(conn, game_id) is None:
+        if conn is None or not self._hasGame(conn, game_id):
             return False
         self.view_var.set(DEFAULT_VIEW_FILTER)
         self._applyView()
@@ -294,6 +301,10 @@ class HistoryTab:
             self._selected_game_id = game_id
             self.refresh()
         return game_id in self._games
+
+    def _hasGame(self, conn: sqlite3.Connection, game_id: int) -> bool:
+        account_id = self._get_account_id()
+        return game_repo.findMyGame(conn, game_id, account_id=account_id) is not None
 
     def setEnabled(self, enabled: bool) -> None:
         """DB を開けない間は、操作できないようにする。"""
@@ -410,7 +421,10 @@ class HistoryTab:
 
     def _isDbEmpty(self) -> bool:
         conn = self._get_conn()
-        return conn is not None and game_repo.countMyGames(conn) == 0
+        return (
+            conn is not None
+            and game_repo.countMyGames(conn, account_id=self._get_account_id()) == 0
+        )
 
     def onGameSelect(self, _event: object = None) -> None:
         selection = self.game_tree.selection()
@@ -476,7 +490,7 @@ class HistoryTab:
             f"{formatDtm(game.start_dtm)} {formatMode(game.matching_mode)} の試合"
         )
         view = describeOwnStats(
-            game_repo.loadMyGameStats(conn, game_id),
+            game_repo.loadMyGameStats(conn, game_id, account_id=self._get_account_id()),
             matching_mode=game.matching_mode,
             names=loadNameBook(conn),
         )
@@ -485,7 +499,7 @@ class HistoryTab:
         if reason is not None:
             self.participants_info_var.set(reason)
             return
-        participants = listParticipants(conn, game_id)
+        participants = listParticipants(conn, game_id, account_id=self._get_account_id())
         for index, participant in enumerate(participants):
             tree.insert("", "end", iid=str(index), values=_participantValues(participant))
         bots = sum(participant.is_bot for participant in participants)

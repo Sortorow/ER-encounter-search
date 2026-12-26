@@ -18,6 +18,10 @@ META_L10N_NAMES_VERSION = "l10n_names_version"
 # 戦術スキルの名前だけを更新できなかった印。次の同期で、ゲームデータの表だけを取り直す
 # (core/game_names.py、PLAN_STATS.md 4.4節)
 META_TACTICAL_NAMES_PENDING = "tactical_names_pending"
+# 画面に表示するアカウント(store/account_repo.py)
+META_SELECTED_ACCOUNT = "selected_account"
+# 前の版の設定ファイルにあった自分の名前を、アカウントに移した印(core/accounts.py)
+META_CONFIG_NICKNAME_MOVED = "config_nickname_moved"
 
 
 def getMeta(conn: sqlite3.Connection, key: str) -> str | None:

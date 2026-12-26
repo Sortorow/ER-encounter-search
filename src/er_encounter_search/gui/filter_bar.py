@@ -28,7 +28,7 @@ type ModeChoices = Sequence[tuple[str, tuple[int, ...] | None]]
 class FilterBar:
     """絞り込みの欄。frame をタブに置き、add… を呼んだ順に、左から並べる。
 
-    now は「直近N日」の基準の時刻。
+    get_account_id は、表示中のアカウント。now は「直近N日」の基準の時刻。
     """
 
     # 項目と項目のあいだ、見出しと選択肢のあいだ(ピクセル)
@@ -36,8 +36,14 @@ class FilterBar:
     LABEL_GAP = 4
 
     def __init__(
-        self, parent: ttk.Frame, *, now: Callable[[], datetime], on_change: Callable[[], None]
+        self,
+        parent: ttk.Frame,
+        *,
+        get_account_id: Callable[[], int],
+        now: Callable[[], datetime],
+        on_change: Callable[[], None],
     ):
+        self._get_account_id = get_account_id
         self._now = now
         self._on_change = on_change
         self._combos: list[ttk.Combobox] = []
@@ -104,8 +110,9 @@ class FilterBar:
     # ---- 値 ----
 
     def rangeFilter(self) -> GameFilter:
-        """今のモードと期間の条件。addMode を呼んでいなければ、モードでは絞り込まない。"""
+        """表示中のアカウントと、今のモードと期間の条件。addMode がなければ、モードは見ない。"""
         return GameFilter(
+            account_id=self._get_account_id(),
             modes=dict(self._mode_choices)[self.mode_var.get()] if self._mode_choices else None,
             since=sinceForPeriod(self.period_var.get(), self._now()),
         )

@@ -10,6 +10,7 @@ from er_encounter_search.domain import API_HISTORY_DAYS, DEFAULT_MODES, MODE_COB
 from er_encounter_search.gui.filter_bar import FilterBar
 from er_encounter_search.gui.widgets import ALL_FILTER, MODE_FILTERS
 from er_encounter_search.store.game_filter import GameFilter
+from game_data import ACCOUNT_ID
 
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=timezone(timedelta(hours=9)))
 
@@ -26,7 +27,12 @@ def tk_root():
 
 
 def makeBar(root, calls):
-    bar = FilterBar(ttk.Frame(root), now=lambda: NOW, on_change=lambda: calls.append("change"))
+    bar = FilterBar(
+        ttk.Frame(root),
+        get_account_id=lambda: ACCOUNT_ID,
+        now=lambda: NOW,
+        on_change=lambda: calls.append("change"),
+    )
     bar.addMode(MODE_FILTERS)
     bar.addPeriod()
     return bar
@@ -36,16 +42,16 @@ def testRangeFilterFollowsModeAndPeriod(tk_root):
     calls = []
     bar = makeBar(tk_root, calls)
     since = (NOW - timedelta(days=API_HISTORY_DAYS)).isoformat()
-    assert bar.rangeFilter() == GameFilter(modes=DEFAULT_MODES, since=since)
+    assert bar.rangeFilter() == GameFilter(modes=DEFAULT_MODES, since=since, account_id=ACCOUNT_ID)
 
     bar.mode_var.set("Cobalt")
     bar.period_var.set("直近7日")
     since = (NOW - timedelta(days=7)).isoformat()
-    assert bar.rangeFilter() == GameFilter(modes=(MODE_COBALT,), since=since)
+    assert bar.rangeFilter() == GameFilter(modes=(MODE_COBALT,), since=since, account_id=ACCOUNT_ID)
 
     bar.clearRange()
     assert bar.mode_var.get() == bar.period_var.get() == ALL_FILTER
-    assert bar.rangeFilter() == GameFilter()
+    assert bar.rangeFilter() == GameFilter(account_id=ACCOUNT_ID)
     assert calls == []  # 値を直接変えただけでは、読み直さない
 
 

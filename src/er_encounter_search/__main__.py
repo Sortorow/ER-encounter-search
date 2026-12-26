@@ -2,7 +2,9 @@
 
 コマンド:
   config          設定の表示と変更(APIキーは値を表示せず、見つかった場所だけを表示する)
+  account         自分のアカウントの一覧、追加、名前の変更、削除(API は呼ばない)
   sync-my-games   自分の試合一覧の新しい分だけを取得する(実際の API を呼ぶ)
+                  同期のコマンドは、すべてのアカウントを順番に行う
   update          方式A: 最新の情報を取得する(画面の「最新の情報を取得」)。名前の確認、
                   自分の試合一覧の新しい分の取得、試合詳細からの参加者の保存(実際の API を呼ぶ)。
                   削除した範囲の試合は取り直さない
@@ -16,7 +18,7 @@
 import argparse
 import sqlite3
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 
 import requests
@@ -37,6 +39,16 @@ from er_encounter_search.config import (
     resolveApiKey,
     saveConfig,
 )
+from er_encounter_search.core.accounts import (
+    AccountError,
+    addAccount,
+    adoptConfigNickname,
+    listAccountInfos,
+    listNamedAccounts,
+    previewRemoval,
+    removeAccount,
+    renameAccount,
+)
 from er_encounter_search.core.data_deletion import (
     DeletionRange,
     DeletionRangeError,
@@ -55,8 +67,11 @@ from er_encounter_search.core.my_games_sync import (
 )
 from er_encounter_search.core.search_local import searchPlayers
 from er_encounter_search.core.sync_all import (
-    NICKNAME_MISSING_MESSAGE,
+    NO_ACCOUNT_MESSAGE,
+    AccountNotFound,
+    AccountSyncStarted,
     GameNamesOutcome,
+    NoAccountError,
     SyncEvent,
     SyncStepStarted,
     describeSyncError,
@@ -65,12 +80,16 @@ from er_encounter_search.core.sync_all import (
 )
 from er_encounter_search.display import (
     ENCOUNTER_LEGEND_LINES,
+    describeAccountRemoval,
+    describeAccountRemoved,
     describeDeletionConfirmation,
     describeDeletionResult,
     describeDeletionTarget,
-    describeStaleSync,
+    describeStaleAccounts,
+    formatAccountName,
     formatCharacter,
     formatDtm,
+    formatLastSync,
     formatMode,
     formatParty,
     formatRank,
@@ -79,10 +98,13 @@ from er_encounter_search.display import (
 from er_encounter_search.domain import API_HISTORY_DAYS
 from er_encounter_search.setting_items import SettingError, iterSettings
 from er_encounter_search.store import account_repo, game_repo, name_repo, participant_repo
+from er_encounter_search.store.account_repo import Account
 from er_encounter_search.store.db import DbUpgradeError, SchemaVersionError, openDb
 from er_encounter_search.store.participant_repo import EncounterDetail, PlayerSummary
 from er_encounter_search.store.sync_lock import SyncLockedError, acquireSyncLock
 from er_encounter_search.sync_text import (
+    accountNotFoundLines,
+    accountStartedLines,
     detailProgressLines,
     detailResultLines,
     gameNamesLines,
@@ -150,34 +172,97 @@ def runConfig(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def loadSyncConfig() -> tuple[AppConfig, str] | None:
-    """同期に必要な設定と、自分のニックネームを読む。未設定なら、案内を出して None を返す。"""
+def openUserDb(config: AppConfig, *, lock_held: bool = False) -> sqlite3.Connection:
+    """今の保存先の DB を開く。設定ファイルに前の版の自分の名前があれば、アカウントに移す。"""
+    conn = openDb(getDbPath(), lock_held=lock_held)
+    try:
+        adoptConfigNickname(conn, config, getConfigPath())
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def runAccount(args: argparse.Namespace) -> int:
+    """自分のアカウントの一覧と、追加、名前の変更、削除(core/accounts.py)。"""
     config = loadCliConfig()
-    if not config.my_nickname:
-        print(NICKNAME_MISSING_MESSAGE, file=sys.stderr)
-        return None
-    return config, config.my_nickname
+
+    def findAccountId(conn: sqlite3.Connection, nickname: str) -> int:
+        for account in account_repo.listAccounts(conn):
+            if account.nickname == nickname:
+                return account.account_id
+        raise AccountError(f"「{nickname}」は一覧にありません")
+
+    if args.remove is not None and args.yes:
+        # 同期と同時には消さない(データの削除と同じ)
+        with acquireSyncLock(getDbPath()):
+            conn = openUserDb(config, lock_held=True)
+            try:
+                removal = removeAccount(conn, findAccountId(conn, args.remove), nowDatetime())
+            finally:
+                conn.close()
+        print(describeAccountRemoved(removal))
+        return EXIT_OK
+
+    conn = openUserDb(config)
+    try:
+        if args.remove is not None:
+            removal = previewRemoval(conn, findAccountId(conn, args.remove), nowDatetime())
+            print(describeAccountRemoval(removal))
+            print("削除するには、--yes を付けてもう一度実行してください")
+            return EXIT_OK
+        if args.add is not None:
+            addAccount(conn, args.add)
+        elif args.rename is not None:
+            old_name, new_name = args.rename
+            renameAccount(conn, findAccountId(conn, old_name), new_name)
+        rows = [
+            [
+                formatAccountName(info.account.nickname),
+                str(info.game_count),
+                formatLastSync(info.account.last_sync_at),
+            ]
+            for info in listAccountInfos(conn)
+        ]
+        if not rows:
+            print(NO_ACCOUNT_MESSAGE)
+            return EXIT_OK
+        for line in formatTable(["ニックネーム", "試合", "最終同期"], rows, {1}):
+            print(line)
+    finally:
+        conn.close()
+    return EXIT_OK
 
 
 def runSyncMyGames(args: argparse.Namespace) -> int:
-    loaded = loadSyncConfig()
-    if loaded is None:
-        return EXIT_CONFIG_ERROR
-    config, my_nickname = loaded
-    key = resolveApiKey(config)
-    print(f"APIキー: {key.source}")
-
-    client = createClient(key.value, config.rate_per_sec)
+    config = loadCliConfig()
     db_path = getDbPath()
+    not_found: MyNicknameNotFoundError | None = None
     # 画面や別の CLI と同時に同期しない(合わせて毎秒の上限を超えないように)
     with acquireSyncLock(db_path):
-        conn = openDb(db_path, lock_held=True)
+        conn = openUserDb(config, lock_held=True)
         try:
+            accounts = listNamedAccounts(conn)
+            if not accounts:
+                raise NoAccountError(NO_ACCOUNT_MESSAGE)
+            key = resolveApiKey(config)
+            print(f"APIキー: {key.source}")
+            client = createClient(key.value, config.rate_per_sec)
             # 差分だけを読む(削除した範囲は取り直さない)。全体を読み直すのは sync
             print_event = makeSyncPrinter(conn, config.rate_per_sec)
-            print_event(syncMyGames(client, conn, my_nickname, on_progress=print_event))
+            for index, account in enumerate(accounts, start=1):
+                nickname = account.nickname or ""
+                print_event(AccountSyncStarted(index, len(accounts), account.account_id, nickname))
+                try:
+                    print_event(syncMyGames(client, conn, account, on_progress=print_event))
+                except MyNicknameNotFoundError as error:
+                    not_found = error
+                    if len(accounts) > 1:
+                        print_event(AccountNotFound(nickname))
         finally:
             conn.close()
+    if not_found is not None:
+        raise not_found
     return EXIT_OK
 
 
@@ -186,25 +271,22 @@ def runSync(args: argparse.Namespace) -> int:
     試合詳細の取得を続けて行う。args.full で、自分の試合一覧の読み方を選ぶ。
 
     手順は GUI と共通(core/sync_all.py)。ここでは進捗を端末に表示するだけ。
-    中断は Ctrl+C(KeyboardInterrupt)で行う。
+    中断は Ctrl+C(KeyboardInterrupt)で行う。名前が見つからないアカウントがあれば、残りを
+    続けたうえで、終了コードを EXIT_API_ERROR にする。
     """
-    loaded = loadSyncConfig()
-    if loaded is None:
-        return EXIT_CONFIG_ERROR
-    config, my_nickname = loaded
-    key = resolveApiKey(config)
-    print(f"APIキー: {key.source}")
-
-    client = createClient(key.value, config.rate_per_sec)
+    config = loadCliConfig()
     db_path = getDbPath()
     # 画面や別の CLI と同時に同期しない(合わせて毎秒の上限を超えないように)
     with acquireSyncLock(db_path):
-        conn = openDb(db_path, lock_held=True)
+        conn = openUserDb(config, lock_held=True)
         try:
-            syncAll(
-                client,
+            if not listNamedAccounts(conn):
+                raise NoAccountError(NO_ACCOUNT_MESSAGE)
+            key = resolveApiKey(config)
+            print(f"APIキー: {key.source}")
+            result = syncAll(
+                createClient(key.value, config.rate_per_sec),
                 conn,
-                my_nickname=my_nickname,
                 target_modes=config.target_modes,
                 full=args.full,
                 session_factory=createDownloadSession,
@@ -212,14 +294,26 @@ def runSync(args: argparse.Namespace) -> int:
             )
         finally:
             conn.close()
-    return EXIT_OK
+    return EXIT_API_ERROR if result.missing else EXIT_OK
 
 
 def makeSyncPrinter(conn: sqlite3.Connection, rate_per_sec: float) -> Callable[[SyncEvent], None]:
     """同期の進捗と結果を端末に表示する関数を作る。文は sync_text.py で作る。"""
+    current: AccountSyncStarted | None = None
+
+    def countSavedGames() -> int:
+        if current is None:
+            return 0
+        return game_repo.countMyGames(conn, account_id=current.account_id)
 
     def eventLines(event: SyncEvent) -> list[str]:
+        nonlocal current
         match event:
+            case AccountSyncStarted():
+                current = event
+                return accountStartedLines(event)
+            case AccountNotFound():
+                return accountNotFoundLines(event)
             case SyncStepStarted():
                 return stepLines(event)
             case GameNamesOutcome():
@@ -227,7 +321,7 @@ def makeSyncPrinter(conn: sqlite3.Connection, rate_per_sec: float) -> Callable[[
             case MyGamesProgress():
                 return myGamesProgressLines(event)
             case MyGamesSyncResult():
-                return myGamesResultLines(event, saved_games=game_repo.countMyGames(conn))
+                return myGamesResultLines(event, saved_games=countSavedGames())
             case EncounterProgress():
                 return detailProgressLines(event, rate_per_sec)
             case EncounterSyncResult():
@@ -249,7 +343,8 @@ def formatSummaryTable(summaries: list[PlayerSummary]) -> list[str]:
     return formatTable(["ニックネーム", "味方", "敵", "最後に会った日時"], rows, {1, 2})
 
 
-def formatEncounterTable(details: list[EncounterDetail]) -> list[str]:
+def formatEncounterTable(details: list[EncounterDetail], accounts: Sequence[Account]) -> list[str]:
+    """同じだった試合の表。アカウントが2つ以上あれば、どのアカウントの試合かも出す。"""
     rows = [
         [
             formatDtm(d.start_dtm),
@@ -272,18 +367,26 @@ def formatEncounterTable(details: list[EncounterDetail]) -> list[str]:
         "自分の順位",
         "参加形態",
     ]
+    if len(accounts) > 1:
+        names = {account.account_id: formatAccountName(account.nickname) for account in accounts}
+        headers = ["アカウント", *headers]
+        rows = [
+            [names.get(detail.account_id, ""), *row]
+            for detail, row in zip(details, rows, strict=True)
+        ]
     return formatTable(headers, rows, set())
 
 
-def printStaleSyncWarning(conn: sqlite3.Connection) -> None:
-    """最終同期から80日を超えていれば、同期を促す(PLAN.md 3章)。"""
-    last_sync_at = account_repo.loadAccount(conn).last_sync_at
-    if last_sync_at is None:
-        return
-    message = describeStaleSync(datetime.fromisoformat(last_sync_at), nowDatetime())
+def printStaleSyncWarning(accounts: Sequence[Account]) -> None:
+    """最終同期から80日を超えたアカウントがあれば、同期を促す(PLAN.md 3章)。"""
+    message = describeStaleAccounts(accounts, nowDatetime())
     if message is not None:
         print(f"注意: {message}(python -m er_encounter_search update)")
-        print(f"  最終同期: {formatDtm(last_sync_at)}")
+        oldest = min(
+            (account.last_sync_at for account in accounts if account.last_sync_at is not None),
+            key=datetime.fromisoformat,
+        )
+        print(f"  最終同期: {formatDtm(oldest)}")
         print()
 
 
@@ -302,14 +405,21 @@ def runSearch(args: argparse.Namespace) -> int:
         print(no_data_message)
         return EXIT_OK
 
-    conn = openDb(db_path)
+    conn = openUserDb(config)
     try:
         if participant_repo.countEncounters(conn) == 0:
             print(no_data_message)
             return EXIT_OK
-        printStaleSyncWarning(conn)
+        accounts = account_repo.listAccounts(conn)
+        printStaleSyncWarning(accounts)
         # 続きがあるかを知るため、1人多く取得する
-        found = searchPlayers(conn, args.query, exclude_bots=exclude_bots, limit=args.limit + 1)
+        found = searchPlayers(
+            conn,
+            args.query,
+            account_id=None,
+            exclude_bots=exclude_bots,
+            limit=args.limit + 1,
+        )
         has_more = len(found) > args.limit
         summaries = found[: args.limit]
         bot_note = "bot を除いています" if exclude_bots else "bot を含めています"
@@ -327,11 +437,11 @@ def runSearch(args: argparse.Namespace) -> int:
         if args.games or (len(summaries) == 1 and not has_more):
             for summary in summaries:
                 details = participant_repo.listEncounters(
-                    conn, summary.nickname, exclude_bots=exclude_bots
+                    conn, summary.nickname, account_id=None, exclude_bots=exclude_bots
                 )
                 print()
                 print(f"{summary.nickname} と同じだった試合({len(details)} 件、新しい順)")
-                for line in formatEncounterTable(details):
+                for line in formatEncounterTable(details, accounts):
                     print(f"  {line}")
             # 凡例は、何人分の一覧を出しても最後に1回だけ出す
             print()
@@ -355,7 +465,7 @@ def runDeleteData(args: argparse.Namespace) -> int:
         print(error, file=sys.stderr)
         return EXIT_CONFIG_ERROR
     # 以前の db_path が書いてあれば、別の DB を消さないように止める
-    loadCliConfig()
+    config = loadCliConfig()
     db_path = getDbPath()
     if not db_path.exists():
         # 空の DB を作らない
@@ -363,7 +473,7 @@ def runDeleteData(args: argparse.Namespace) -> int:
         return EXIT_OK
 
     if not args.yes:
-        conn = openDb(db_path)
+        conn = openUserDb(config)
         try:
             summary = previewDeletion(conn, deletion_range, nowDatetime())
         finally:
@@ -377,7 +487,7 @@ def runDeleteData(args: argparse.Namespace) -> int:
 
     # 同期と同時には消さない(同期中の試合を消したり、消した直後に書き戻されたりしないように)
     with acquireSyncLock(db_path):
-        conn = openDb(db_path, lock_held=True)
+        conn = openUserDb(config, lock_held=True)
         try:
             summary = deleteData(conn, deletion_range, nowDatetime())
         finally:
@@ -397,6 +507,25 @@ def buildParser() -> argparse.ArgumentParser:
                 "--" + name.replace("_", "-"), choices=item.cliChoices(), help=item.cli_help
             )
     config_parser.set_defaults(handler=runConfig)
+
+    account_parser = subparsers.add_parser(
+        "account", help="自分のアカウントの一覧、追加、名前の変更、削除(何も付けなければ一覧)"
+    )
+    account_action = account_parser.add_mutually_exclusive_group()
+    account_action.add_argument("--add", metavar="NAME", help="アカウントを追加する")
+    account_action.add_argument(
+        "--rename",
+        nargs=2,
+        metavar=("OLD", "NEW"),
+        help="ゲーム内で名前を変えたときに、一覧の名前も変える",
+    )
+    account_action.add_argument(
+        "--remove",
+        metavar="NAME",
+        help="アカウントと、その試合を削除する(--yes がなければ、対象を数えるだけ)",
+    )
+    account_parser.add_argument("--yes", action="store_true", help="--remove で、すぐに削除する")
+    account_parser.set_defaults(handler=runAccount)
 
     sync_my_games_parser = subparsers.add_parser(
         "sync-my-games", help="自分の試合一覧の新しい分だけを取得する"
@@ -490,7 +619,14 @@ def runCommand(args: argparse.Namespace) -> int:
     """コマンドを実行し、エラーを端末に出す文と終了コードに直す。"""
     try:
         return args.handler(args)
-    except (ConfigError, ApiKeyNotFoundError, SchemaVersionError, DbUpgradeError) as error:
+    except (
+        ConfigError,
+        ApiKeyNotFoundError,
+        NoAccountError,
+        AccountError,
+        SchemaVersionError,
+        DbUpgradeError,
+    ) as error:
         logStoppedError(error)
         print(describeSyncError(error), file=sys.stderr)
         return EXIT_CONFIG_ERROR

@@ -15,7 +15,6 @@
 - 標準出力には件数とキーの名前だけを出し、ニックネームの値は出さない。
 
 使い方:
-    .venv\\Scripts\\python scripts\\anonymize_fixture.py
     .venv\\Scripts\\python scripts\\anonymize_fixture.py --my-nickname <名前>
 """
 
@@ -238,19 +237,6 @@ def resolveSources(samples_dir: Path) -> list[tuple[Path, str]]:
     return pairs
 
 
-def resolveMyNickname(explicit: str | None) -> str:
-    if explicit:
-        return explicit.strip()
-    from er_encounter_search.config import getConfigPath, loadConfig
-
-    my_nickname = loadConfig(getConfigPath()).my_nickname
-    if not my_nickname:
-        raise AnonymizeError(
-            "自分のニックネームが設定されていません。--my-nickname で指定してください"
-        )
-    return my_nickname
-
-
 def run(samples_dir: Path, out_dir: Path, my_nickname: str) -> int:
     pairs = resolveSources(samples_dir)
 
@@ -259,7 +245,7 @@ def run(samples_dir: Path, out_dir: Path, my_nickname: str) -> int:
     for path in sorted(samples_dir.glob("[0-9][0-9]_*.json")):
         collectOriginals(loadJson(path), originals, path.name)
     if my_nickname not in originals.nicknames:
-        raise AnonymizeError("設定の自分のニックネームが samples/ に見つかりません")
+        raise AnonymizeError("--my-nickname の名前が samples/ に見つかりません")
 
     anonymizer = Anonymizer(my_nickname, originals.game_ids)
     outputs: dict[str, str] = {}
@@ -296,10 +282,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="samples/ から匿名化したフィクスチャを作る")
     parser.add_argument("--samples", type=Path, default=DEFAULT_SAMPLES_DIR)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR)
-    parser.add_argument("--my-nickname", help="省略すると設定ファイルの my_nickname を使う")
+    parser.add_argument("--my-nickname", required=True, help="samples/ を取ったときの、自分の名前")
     args = parser.parse_args(argv)
     try:
-        return run(args.samples, args.out, resolveMyNickname(args.my_nickname))
+        return run(args.samples, args.out, args.my_nickname.strip())
     except AnonymizeError as error:
         print(f"エラー: {error}", file=sys.stderr)
         return 1

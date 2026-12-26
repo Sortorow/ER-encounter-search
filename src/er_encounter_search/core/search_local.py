@@ -23,6 +23,7 @@ def searchPlayers(
     conn: sqlite3.Connection,
     query: str,
     *,
+    account_id: int | None,
     exclude_bots: bool,
     limit: int = DEFAULT_LIMIT,
     character_nums: Collection[int] | None = None,
@@ -30,6 +31,7 @@ def searchPlayers(
 ) -> list[PlayerSummary]:
     """ニックネームの一部とキャラで検索し、ニックネーム単位の要約を返す。
 
+    account_id は、自分のこのアカウントの試合だけを数えるとき(None なら、すべてのアカウント)。
     character_nums を渡すと、その人がそのキャラのどれかを使っていた試合だけを数える
     (味方と敵の回数、最後に会った日時も、その試合だけのもの)。空なら何も返さない。
     並び順は、入力と完全に一致する名前(正規化後)を先頭にし、残りは sort(列, 大きい順か)の順。
@@ -42,6 +44,7 @@ def searchPlayers(
     return participant_repo.findPlayers(
         conn,
         normalized,
+        account_id=account_id,
         exclude_bots=exclude_bots,
         limit=limit,
         character_nums=character_nums,
@@ -50,12 +53,14 @@ def searchPlayers(
 
 
 def listEncounterCharacters(
-    conn: sqlite3.Connection, *, exclude_bots: bool
+    conn: sqlite3.Connection, *, account_id: int | None, exclude_bots: bool
 ) -> list[CharacterChoice]:
     """参加者が使っていたキャラ(キャラの欄の候補)を、名前の順に返す。
 
     名前を取得していないキャラは、番号を名前の代わりにして、最後に並べる。
     """
-    names = participant_repo.loadUsedCharacters(conn, exclude_bots=exclude_bots)
+    names = participant_repo.loadUsedCharacters(
+        conn, account_id=account_id, exclude_bots=exclude_bots
+    )
     choices = [CharacterChoice(number, name or str(number)) for number, name in names.items()]
     return sortChoices(choices, named={number for number, name in names.items() if name})

@@ -56,7 +56,6 @@ def makeSyncJob(
     *,
     db_path: Path,
     client_factory: Callable[[], ErApiClient],
-    my_nickname: str,
     target_modes: Iterable[int],
     full: bool,
     session_factory: Callable[[], AbstractContextManager[DownloadSession]],
@@ -64,6 +63,7 @@ def makeSyncJob(
 ) -> SyncJob:
     """同期のスレッドで動かす処理を作る。DB の接続は、そのスレッドの中で開いて閉じる。
 
+    同期するのは、DB にあるすべてのアカウント。
     full は syncAll と同じ(True なら同期、False なら最新の情報を取得)。
 
     held_lock は、画面のスレッドで先に取った同期のロック(取れなかったことを、すぐ画面に
@@ -80,7 +80,6 @@ def makeSyncJob(
                 return syncAll(
                     client_factory(),
                     conn,
-                    my_nickname=my_nickname,
                     target_modes=modes,
                     full=full,
                     session_factory=session_factory,

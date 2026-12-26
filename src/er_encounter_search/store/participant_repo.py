@@ -10,7 +10,6 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from er_encounter_search.domain import RELATION_ALLY, RELATION_ENEMY, RELATION_SELF
-from er_encounter_search.store.account_repo import FIRST_ACCOUNT_ID
 from er_encounter_search.store.game_filter import GameFilter, whereClause
 from er_encounter_search.store.name_repo import joinCharacterName
 
@@ -27,8 +26,10 @@ _RELATION = f"IIF({_IS_ALLY}, '{RELATION_ALLY}', '{RELATION_ENEMY}')"
 _MET_PLAYERS = """
     account_games a
       CROSS JOIN games g ON g.game_id = a.game_id
-      CROSS JOIN participants p ON p.game_id = a.game_id AND p.seat != a.seat
+      CROSS JOIN participants p ON p.game_id = a.game_id AND p.seat IS NOT a.seat
 """
+# アカウントで絞り込む条件。:account_id が NULL なら、すべてのアカウント
+_ACCOUNT_FILTER = "(:account_id IS NULL OR a.account_id = :account_id)"
 _NAMES = "CROSS JOIN participant_names n ON n.game_id = p.game_id AND n.seat = p.seat"
 
 # 検索結果の並べ替えの列(画面の表の列の名前と同じ)と、クエリで比べる値
@@ -73,8 +74,9 @@ class PlayerSummary:
 
 @dataclass(frozen=True)
 class EncounterDetail:
-    """その人と同じだった試合の1件。"""
+    """その人と同じだった試合の1件(自分のアカウントが2つ同じ試合にいれば、アカウントごとに1件)。"""
 
+    account_id: int  # その試合に出ていた、自分のアカウント
     game_id: int
     start_dtm: str
     matching_mode: int
@@ -179,6 +181,7 @@ def findPlayers(
     conn: sqlite3.Connection,
     normalized: str,
     *,
+    account_id: int | None,
     exclude_bots: bool,
     limit: int,
     character_nums: Collection[int] | None,
@@ -187,6 +190,7 @@ def findPlayers(
     """正規化した名前の一部で探し、ニックネーム単位の要約を返す。
 
     normalized: 正規化したニックネームの一部。空なら、名前では絞り込まない。
+    account_id: 自分のこのアカウントの試合だけを数える(None なら、すべてのアカウント)。
     character_nums: その人がこのキャラのどれかを使っていた試合だけを数える(None なら全部)。
     sort: (SORT_..., 大きい順か)。完全に一致する名前は、並べ替えても先頭に置く。
     """
@@ -197,8 +201,9 @@ def findPlayers(
         "normalized": normalized,
         "exclude_bots": int(exclude_bots),
         "limit": limit,
+        "account_id": account_id,
     }
-    conditions = [_BOT_FILTER]
+    conditions = [_ACCOUNT_FILTER, _BOT_FILTER]
     if normalized:
         conditions.append("n.nickname_norm LIKE '%' || :pattern || '%' ESCAPE '\\'")
         params["pattern"] = escapeLike(normalized)
@@ -235,24 +240,27 @@ def findPlayers(
 
 
 def listEncounters(
-    conn: sqlite3.Connection, nickname: str, *, exclude_bots: bool
+    conn: sqlite3.Connection, nickname: str, *, account_id: int | None, exclude_bots: bool
 ) -> list[EncounterDetail]:
     """そのニックネーム(完全一致)と同じだった試合を、新しい順に返す。"""
     rows = conn.execute(
         f"""
-        SELECT g.game_id, g.start_dtm, g.matching_mode, {_RELATION} AS relation, p.character_num,
+        SELECT a.account_id, g.game_id, g.start_dtm, g.matching_mode,
+               {_RELATION} AS relation, p.character_num,
                p.game_rank, p.pre_made, a.character_num AS my_character_num,
                a.game_rank AS my_game_rank, cn.name AS character_name
         FROM {_MET_PLAYERS} {_NAMES}
           {joinCharacterName("p.character_num")}
         WHERE n.nickname = :nickname
+          AND {_ACCOUNT_FILTER}
           AND {_BOT_FILTER}
-        ORDER BY unixepoch(g.start_dtm) DESC, g.game_id DESC
+        ORDER BY unixepoch(g.start_dtm) DESC, g.game_id DESC, a.account_id
         """,
-        {"nickname": nickname, "exclude_bots": int(exclude_bots)},
+        {"nickname": nickname, "account_id": account_id, "exclude_bots": int(exclude_bots)},
     ).fetchall()
     return [
         EncounterDetail(
+            account_id=row["account_id"],
             game_id=row["game_id"],
             start_dtm=row["start_dtm"],
             matching_mode=row["matching_mode"],
@@ -268,7 +276,9 @@ def listEncounters(
     ]
 
 
-def loadUsedCharacters(conn: sqlite3.Connection, *, exclude_bots: bool) -> dict[int, str | None]:
+def loadUsedCharacters(
+    conn: sqlite3.Connection, *, account_id: int | None, exclude_bots: bool
+) -> dict[int, str | None]:
     """参加者が使っていたキャラの番号と名前(名前を取得していなければ None)。"""
     rows = conn.execute(
         f"""
@@ -276,9 +286,10 @@ def loadUsedCharacters(conn: sqlite3.Connection, *, exclude_bots: bool) -> dict[
         FROM {_MET_PLAYERS}
           {joinCharacterName("p.character_num")}
         WHERE p.character_num IS NOT NULL
+          AND {_ACCOUNT_FILTER}
           AND {_BOT_FILTER}
         """,
-        {"exclude_bots": int(exclude_bots)},
+        {"account_id": account_id, "exclude_bots": int(exclude_bots)},
     ).fetchall()
     return {row["character_num"]: row["name"] for row in rows}
 
@@ -309,7 +320,7 @@ def loadCharactersByGame(
 
 
 def loadParticipants(
-    conn: sqlite3.Connection, game_id: int, account_id: int = FIRST_ACCOUNT_ID
+    conn: sqlite3.Connection, game_id: int, *, account_id: int
 ) -> list[Participant]:
     """その試合の参加者全員(先頭は自分)を返す。
 

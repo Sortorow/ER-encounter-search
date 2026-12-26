@@ -2,7 +2,8 @@
 
 - 消すのは、自分の試合一覧の行と、その試合の参加者(外部キーの ON DELETE CASCADE で一緒に消える)。
   名前の辞書(キャラクター名など)、最終同期の日時、設定は残す。
-- 範囲は「N 日より前の試合」か「すべての試合」。試合の開始日時で判定する。
+- 範囲は「N 日より前の試合」か「すべての試合」。試合の開始日時で判定する。すべてのアカウントの試合が
+  対象(1つのアカウントだけを消すのは、core/accounts.py の removeAccount)。
 - 削除した範囲(この日時より前)を accounts の deleted_before に記録する。
   - 「最新の情報を取得」(差分)は、この範囲の試合を取り直さない。
   - 「同期」(全体)は、API が返す直近90日分を取り直し、最後まで読めたら記録を消す
@@ -49,7 +50,8 @@ class DeletionRange:
         return now - timedelta(days=self.older_than_days)
 
     def toFilter(self, now: datetime) -> GameFilter:
-        return GameFilter(until=None if self.older_than_days is None else _toIso(self.cutoff(now)))
+        until = None if self.older_than_days is None else _toIso(self.cutoff(now))
+        return GameFilter(account_id=None, until=until)
 
 
 @dataclass(frozen=True)
@@ -117,10 +119,13 @@ def deleteData(
         # 数えてから消すまでの間に、ほかの接続が書き込まないように、同じトランザクションで数え直す
         summary = previewDeletion(conn, deletion_range, now)
         game_repo.deleteMyGames(conn, deletion_range.toFilter(now))
-        current = account_repo.loadAccount(conn).deleted_before
         cutoff = datetime.fromisoformat(summary.cutoff)
-        # 何度消しても、記録するのはいちばん新しい日時(範囲はいつも「ある日時より前」なので)
-        if current is None or datetime.fromisoformat(current) < cutoff:
-            account_repo.setAccountValue(conn, "deleted_before", summary.cutoff)
+        for account in account_repo.listAccounts(conn):
+            current = account.deleted_before
+            # 何度消しても、記録するのはいちばん新しい日時(範囲はいつも「ある日時より前」なので)
+            if current is None or datetime.fromisoformat(current) < cutoff:
+                account_repo.setAccountValue(
+                    conn, "deleted_before", summary.cutoff, account_id=account.account_id
+                )
     compactDb(conn)
     return summary

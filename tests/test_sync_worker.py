@@ -29,6 +29,7 @@ from fakes import (
     makeClient,
     makeFixtureServer,
 )
+from game_data import useAccount
 
 JOIN_TIMEOUT_SEC = 10
 
@@ -39,6 +40,9 @@ def db_path(tmp_path):
 
 
 def makeJob(db_path, transport, thread_ids=None, held_lock=None):
+    conn = db.openDb(db_path, lock_held=True)
+    useAccount(conn, FIXTURE_MY_NICKNAME)
+    conn.close()
     downloads = FakeDownloadServer({L10N_URL_V1: loadL10nSample()})
 
     def clientFactory():
@@ -49,7 +53,6 @@ def makeJob(db_path, transport, thread_ids=None, held_lock=None):
     return makeSyncJob(
         db_path=db_path,
         client_factory=clientFactory,
-        my_nickname=FIXTURE_MY_NICKNAME,
         target_modes=[2, 3],
         full=True,
         session_factory=lambda: downloads,

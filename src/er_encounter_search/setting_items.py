@@ -87,8 +87,6 @@ class TextItem(SettingItem):
     """文字列。前後の空白は取り除く。空なら None(未設定)。"""
 
     width: int = 32
-    # 画面で空にできないとき、空なら出す文
-    required_message: str | None = None
 
     def read(self, raw: object) -> str | None:
         if raw is None:
@@ -101,10 +99,7 @@ class TextItem(SettingItem):
         return value or ""
 
     def fromForm(self, form_value: FormValue, current: str | None) -> str | None:
-        text = self.read(form_value)
-        if text is None and self.required_message is not None:
-            raise SettingError(self.required_message)
-        return text
+        return self.read(form_value)
 
     def fromCli(self, text: str) -> str | None:
         return self.read(text)

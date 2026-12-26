@@ -30,6 +30,8 @@ DELETION_OLDER = "older"
 DELETION_ALL = "all"
 DELETION_CONFIRM_TITLE = "データの削除"
 DELETION_NOTE = (
+    "すべてのアカウントの試合が対象です。1つのアカウントだけを消すときは、\n"
+    "「アカウント」の「削除...」を使ってください\n"
     "参加者と自分の成績も一緒に消し、DB も小さくします。設定は残します\n"
     "消した試合は「最新の情報を取得」では取り直しません\n"
     f"「同期」を押すと、直近{API_HISTORY_DAYS}日分は取り直します"
@@ -81,7 +83,7 @@ class DeletionSection:
         """ウィンドウを閉じるときに呼ぶ。この欄がすぐ消えるように、参照を外す(settings_dialog.py)。"""
         for var, trace_name in self._traces:
             var.trace_remove("write", trace_name)
-        del self._confirm
+        del self._confirm, self._delete_data
 
     def _makeRangeFrame(self, parent: ttk.Frame) -> ttk.Frame:
         """消す範囲を選ぶところ。"""

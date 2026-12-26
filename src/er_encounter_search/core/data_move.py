@@ -37,6 +37,7 @@ from er_encounter_search.config import (
     saveConfig,
     saveDataDir,
 )
+from er_encounter_search.core.accounts import adoptConfigNickname
 from er_encounter_search.store.db import (
     BACKUP_SUFFIX,
     DbUpgradeError,
@@ -97,8 +98,15 @@ class OpenedData:
 
 def openDataDir(data_dir: Path) -> OpenedData:
     """保存先の設定ファイルを読み、DB を開く。開けなければ OPEN_ERRORS のどれか。"""
-    config = loadConfig(getConfigPath(data_dir))
-    return OpenedData(data_dir, config, openDb(getDbPath(data_dir)))
+    config_path = getConfigPath(data_dir)
+    config = loadConfig(config_path)
+    conn = openDb(getDbPath(data_dir))
+    try:
+        adoptConfigNickname(conn, config, config_path)
+    except BaseException:
+        conn.close()
+        raise
+    return OpenedData(data_dir, config, conn)
 
 
 def dataFilePaths(folder: Path) -> tuple[Path, ...]:

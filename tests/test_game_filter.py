@@ -7,7 +7,7 @@ from er_encounter_search.domain import MODE_COBALT, MODE_NORMAL, MODE_RANK
 from er_encounter_search.store import db
 from er_encounter_search.store.game_filter import GameFilter, whereClause
 from er_encounter_search.store.game_repo import listMyGames, summarizeGames
-from game_data import addGame
+from game_data import ACCOUNT_ID, addGame
 
 # シーズンの境目(前のシーズンの終わりと、次のシーズンの始まり)
 SEASON_START = "2026-12-01T00:00:00+09:00"
@@ -29,11 +29,13 @@ def conn():
 
 
 def ids(conn, **conditions) -> set[int]:
-    return {game.game_id for game in listMyGames(conn, GameFilter(**conditions))}
+    return {
+        game.game_id for game in listMyGames(conn, GameFilter(**conditions, account_id=ACCOUNT_ID))
+    }
 
 
 def testNoConditionsMatchEverything(conn):
-    assert GameFilter().toSql() == ([], {})
+    assert GameFilter(account_id=None).toSql() == ([], {})
     assert whereClause([]) == ""
     assert ids(conn) == {1, 2, 3, 4, 5, 6}
 
@@ -61,7 +63,7 @@ def testConditionsAreCombined(conn):
 
 def testStatsUseTheEndOfTheRange(conn):
     """成績でも、始まりと終わりの両方で絞り込める(順位を数えないモードは除く)。"""
-    season = GameFilter(since=SEASON_START, until=SEASON_END)
+    season = GameFilter(since=SEASON_START, until=SEASON_END, account_id=ACCOUNT_ID)
     table = computeStats(conn, VIEW_MY_CHARACTER, season, exclude_bots=True)
 
     # Cobalt の G5 と、順位がない G6 は数えない
@@ -70,5 +72,7 @@ def testStatsUseTheEndOfTheRange(conn):
 
 
 def testSummaryCountsTheFilteredGames(conn):
-    summary = summarizeGames(conn, GameFilter(until=SEASON_END), older_than=SEASON_START)
+    summary = summarizeGames(
+        conn, GameFilter(until=SEASON_END, account_id=ACCOUNT_ID), older_than=SEASON_START
+    )
     assert (summary.game_count, summary.older_than_count) == (5, 1)

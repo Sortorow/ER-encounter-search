@@ -28,7 +28,7 @@ from er_encounter_search.config import (
     saveConfig,
 )
 from er_encounter_search.core.my_games_sync import MyGamesProgress
-from er_encounter_search.gui.app import NICKNAME_MISSING_MESSAGE, EncounterApp
+from er_encounter_search.gui.app import NO_ACCOUNT_MESSAGE, EncounterApp
 from er_encounter_search.gui.search_tab import (
     EMPTY_QUERY_MESSAGE,
     NAMES_MISSING_MESSAGE,
@@ -54,6 +54,7 @@ from fakes import (
     makeFixtureServer,
     privateTexts,
 )
+from game_data import ACCOUNT_ID
 
 SECRET = "gui-secret-key-value"
 PUMP_TIMEOUT_SEC = 10
@@ -85,7 +86,7 @@ def isolated(tmp_path, monkeypatch):
 @pytest.fixture
 def configured(isolated, monkeypatch):
     """自分のニックネームとキーを設定した状態。"""
-    saveConfig(AppConfig(my_nickname=FIXTURE_MY_NICKNAME), getConfigPath())
+    saveConfig(AppConfig(legacy_nickname=FIXTURE_MY_NICKNAME), getConfigPath())
     monkeypatch.setenv("ER_API_KEY", SECRET)
     return isolated
 
@@ -162,8 +163,9 @@ class Harness:
         return [tuple(str(v) for v in tree.item(iid, "values")) for iid in tree.get_children()]
 
     def detailRows(self) -> list[tuple[str, ...]]:
+        """右の表の行。末尾の「アカウント」の列は除く(アカウントが1つなら画面に出ない)。"""
         tree = self.app.search_tab.detail_tree
-        return [tuple(str(v) for v in tree.item(iid, "values")) for iid in tree.get_children()]
+        return [tuple(str(v) for v in tree.item(iid, "values"))[:-1] for iid in tree.get_children()]
 
     def texts(self) -> list[str]:
         app = self.app
@@ -201,7 +203,7 @@ def widgetTexts(widget: tk.Misc) -> list[str]:
 def setLastSync(app, days_ago: int) -> None:
     value = (nowDatetime() - timedelta(days=days_ago)).replace(microsecond=0).isoformat()
     with db.transaction(app.conn):
-        account_repo.setAccountValue(app.conn, "last_sync_at", value)
+        account_repo.setAccountValue(app.conn, "last_sync_at", value, account_id=ACCOUNT_ID)
     app.refreshLastSync()
 
 
@@ -524,15 +526,15 @@ def testSyncWithoutNicknameShowsGuidance(isolated, tk_root):
     harness = Harness(tk_root, makeFixtureServer())
     harness.app.startSync()
     assert not harness.app.syncing
-    assert harness.app.status_var.get() == NICKNAME_MISSING_MESSAGE
+    assert harness.app.status_var.get() == NO_ACCOUNT_MESSAGE
     # 画面では CLI のコマンドではなく「設定」を案内する(exe では python -m が使えない)
-    assert "「設定」" in NICKNAME_MISSING_MESSAGE
-    assert "python -m" not in NICKNAME_MISSING_MESSAGE
+    assert "「設定」" in NO_ACCOUNT_MESSAGE
+    assert "python -m" not in NO_ACCOUNT_MESSAGE
     assert harness.server.requests == []
 
 
 def testSyncWithoutKeyShowsWhereItLooked(isolated, tk_root):
-    saveConfig(AppConfig(my_nickname=FIXTURE_MY_NICKNAME), getConfigPath())
+    saveConfig(AppConfig(legacy_nickname=FIXTURE_MY_NICKNAME), getConfigPath())
     harness = Harness(tk_root, makeFixtureServer())
     harness.app.startSync()
     assert not harness.app.syncing
@@ -587,7 +589,7 @@ def testSettingsShowWhereTheKeyIsButNeverItsValue(configured, tk_root):
     assert "設定ファイル(config.json)、DB(encounters.db)、ログを置くフォルダです" in texts
     assert not any(SECRET in text for text in texts)
     # 今の設定が入っている
-    assert dialog.fields["my_nickname"].get() == FIXTURE_MY_NICKNAME
+    assert dialog.accounts.tree.item("1", "values")[0] == FIXTURE_MY_NICKNAME
     assert dialog.fields["rate_per_sec"].get() == "1"
     assert dialog.fields["target_modes"].get() == {2, 3}
     assert dialog.fields["exclude_bots"].get() is True
@@ -613,7 +615,8 @@ def testSavingSettingsWritesConfigAndRerunsSearch(configured, tk_root):
     assert app.status_var.get() == "設定を保存しました"
     saved = loadConfig(getConfigPath())
     assert (saved.exclude_bots, saved.rate_per_sec) == (False, 0.5)
-    assert saved.my_nickname == FIXTURE_MY_NICKNAME
+    # 前の版の設定ファイルにあった名前は、アカウントに移したので残らない
+    assert saved.legacy_nickname is None
     # bot を含めるようにしたので、検索をやり直して見つかる
     assert app.search_tab.result_var.get().startswith("1 人(bot を含む")
     assert harness.detailRows()[0][6] == "-"  # bot の参加形態
@@ -631,13 +634,15 @@ def testInvalidSettingsAreNotSaved(configured, tk_root):
     dialog.close()
 
 
-def testNicknameSetInSettingsIsUsedBySync(isolated, monkeypatch, tk_root):
+def testAccountAddedInSettingsIsUsedBySync(isolated, monkeypatch, tk_root):
     monkeypatch.setenv("ER_API_KEY", SECRET)
     harness = Harness(tk_root, makeFixtureServer(only_detailed=True))
     dialog = harness.openSettings()
-    assert dialog.fields["my_nickname"].get() == ""
-    dialog.fields["my_nickname"].set(f" {FIXTURE_MY_NICKNAME} ")
-    dialog.save()
+    assert dialog.accounts.tree.get_children() == ()
+    dialog.accounts.openAdd()
+    dialog.accounts.name_dialog.name_var.set(f" {FIXTURE_MY_NICKNAME} ")
+    dialog.accounts.name_dialog.submit()
+    dialog.close()
 
     harness.syncToEnd()
     assert harness.app.status_var.get().startswith("同期が終わりました")
@@ -832,7 +837,7 @@ def testDeleteFromSettingsAsksFirstThenDeletes(configured, tk_root):
         "試合ごとの自分の成績も消えます。元に戻せません。"
     )
     assert "「最新の情報を取得」では、削除した試合は取り直しません。" in message
-    assert game_repo.countMyGames(app.conn) == 20
+    assert game_repo.countMyGames(app.conn, account_id=ACCOUNT_ID) == 20
 
     # [はい] なら消して、画面の検索結果からも消える
     confirm.answer = True
@@ -841,7 +846,7 @@ def testDeleteFromSettingsAsksFirstThenDeletes(configured, tk_root):
     assert dialog.deletion_message_var.get() == deleted
     assert dialog.deletion_target_var.get() == "対象: すべての試合 0 件(参加者 延べ 0 人)"
     assert str(dialog.delete_button["state"]) == "disabled"
-    assert game_repo.countMyGames(app.conn) == 0
+    assert game_repo.countMyGames(app.conn, account_id=ACCOUNT_ID) == 0
     assert app.status_var.get() == deleted
     assert app.search_tab.result_var.get() == NO_DATA_MESSAGE
     assert harness.summaryRows() == []
@@ -861,7 +866,7 @@ def testDeleteRefusesWhileAnotherProcessSyncs(configured, tk_root):
         dialog.deleteSelected()
     assert dialog.deletion_message_var.get() == SYNC_LOCKED_MESSAGE
     assert str(dialog.deletion_message_label["style"]) == "Error.TLabel"
-    assert game_repo.countMyGames(harness.app.conn) == 20
+    assert game_repo.countMyGames(harness.app.conn, account_id=ACCOUNT_ID) == 20
     dialog.close()
 
 
@@ -907,7 +912,7 @@ def forgetOwnStats(conn) -> None:
     """成績を保存する前の版で同期した DB と同じ状態にする。"""
     with db.transaction(conn):
         conn.execute("DELETE FROM account_game_stats")
-        account_repo.setAccountValue(conn, "list_read_version", None)
+        account_repo.setAccountValue(conn, "list_read_version", None, account_id=ACCOUNT_ID)
 
 
 def testUpdateReportsOwnStatsFilledIntoExistingGames(configured, tk_root):
@@ -1037,9 +1042,8 @@ def testBrokenConfigFileStartsWithDefaultsAndIsKept(configured, tk_root):
     harness = Harness(tk_root, makeFixtureServer())
     assert "JSON として読めない" in harness.app.status_var.get()
     dialog = harness.openSettings()
-    dialog.fields["my_nickname"].set(FIXTURE_MY_NICKNAME)
     dialog.save()
-    assert loadConfig(getConfigPath()).my_nickname == FIXTURE_MY_NICKNAME
+    assert loadConfig(getConfigPath()) == AppConfig()
     broken = getConfigPath().with_name("config.json.broken")
     assert broken.read_text(encoding="utf-8") == '{"my_nickname": "MyPl'
 
@@ -1065,7 +1069,7 @@ def testLogHasTheSyncStepsButNoPrivateTexts(configured, tk_root):
     text = readLog()
     for expected in (
         "起動しました: 画面(ソース)",
-        "設定: my_nickname=(設定済み)、rate_per_sec=1、",
+        "設定: rate_per_sec=1、",
         "同期を始めます: 全体、対象モード [2, 3]",
         "試合一覧の 1 ページ目で、1 件を読めませんでした: startDtm を日時として読めません",
         f"試合 {FIXTURE_RANK_GAME_ID} の参加者 1 人を読めませんでした: teamNumber が整数では",

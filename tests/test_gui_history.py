@@ -25,7 +25,7 @@ from er_encounter_search.gui.history_tab import (
 from er_encounter_search.store import db, game_repo, name_repo
 from er_encounter_search.store.game_filter import GameFilter
 from fakes import FAKE_OWN_STATS
-from game_data import MY_NICKNAME, addGame, player
+from game_data import ACCOUNT_ID, MY_NICKNAME, addGame, player
 
 JST = timezone(timedelta(hours=9))
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=JST)
@@ -323,8 +323,8 @@ def searchAndPick(app: EncounterApp, root: tk.Tk, nickname: str, game_id: int) -
     app.search_tab.query_var.set(nickname)
     app.search_tab.runSearch()
     root.update()
-    assert app.search_tab.detail_tree.get_children() == (str(game_id),)
-    app.search_tab.detail_tree.selection_set(str(game_id))
+    assert [detail.game_id for detail in app.search_tab._details] == [game_id]
+    app.search_tab.detail_tree.selection_set("0")
     root.update()
 
 
@@ -378,7 +378,7 @@ def testOpeningDeletedGameSaysSo(isolated, tk_root):
     searchAndPick(app, tk_root, "Friend1", 1)
     # 検索した後に、その試合を消した
     with db.transaction(app.conn):
-        game_repo.deleteMyGames(app.conn, GameFilter())
+        game_repo.deleteMyGames(app.conn, GameFilter(account_id=ACCOUNT_ID))
 
     app.search_tab.onDetailActivate()
     tk_root.update()

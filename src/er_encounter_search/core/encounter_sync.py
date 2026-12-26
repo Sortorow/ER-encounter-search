@@ -17,12 +17,13 @@ API の仕様変更への備え(docs/PLAN_REFACTORING.md の R1):
   失敗は古い試合だけの問題なので、失敗として記録して続ける。
 - 取得をあきらめた試合は、全体の同期(full=True)と、PARSER_VERSION が上がった後の同期で取り直す。
   参加者の一部を読めなかった試合は、PARSER_VERSION が上がった後の同期でだけ取り直す。
+- 取得済みの試合にあとからアカウントを足し、参加者の中にその人の行がなければ、1回だけ取り直す。
 """
 
 import logging
 import sqlite3
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -121,14 +122,16 @@ def _processGame(
     return game_repo.DETAIL_COMPLETE
 
 
-def _recordFailures(conn: sqlite3.Connection, targets: Iterable[game_repo.DetailTarget]) -> None:
+def _recordFailures(conn: sqlite3.Connection, targets: Sequence[game_repo.DetailTarget]) -> None:
     """失敗を記録する。取得済みの試合の取り直しに失敗したときは、前に保存した参加者を使い続ける。"""
-    failed_ids = [target.game_id for target in targets if not target.is_partial]
-    if not failed_ids:
+    if not targets:
         return
     with transaction(conn):
-        for game_id in failed_ids:
-            game_repo.markDetailFailed(conn, game_id)
+        for target in targets:
+            if target.is_partial:
+                game_repo.giveUpFindingSeat(conn, target.game_id)
+            else:
+                game_repo.markDetailFailed(conn, target.game_id)
 
 
 def syncEncounters(
