@@ -61,6 +61,7 @@ def makeAppDir(root: Path, extra: list[str] = ()) -> Path:
         ("samples/game_1.json", "生の API のレスポンス(samples/)"),
         ("encounters.db", "DB のファイル(他プレイヤーのニックネームを含む)"),
         ("_internal/encounters.db-wal", "DB のファイル(他プレイヤーのニックネームを含む)"),
+        ("encounters.db.backup", "DB のファイル(他プレイヤーのニックネームを含む)"),
         ("encounters.db.sync.lock", "DB のファイル(他プレイヤーのニックネームを含む)"),
         ("config.json", "設定ファイル"),
         ("config.json.broken", "設定ファイル"),

@@ -35,7 +35,7 @@ from er_encounter_search.gui.search_tab import (
     NO_DATA_MESSAGE,
     NO_SELECTION_MESSAGE,
 )
-from er_encounter_search.store import db, game_repo, meta_repo
+from er_encounter_search.store import account_repo, db, game_repo
 from er_encounter_search.store.sync_lock import (
     SYNC_LOCKED_MESSAGE,
     SyncLockedError,
@@ -201,7 +201,7 @@ def widgetTexts(widget: tk.Misc) -> list[str]:
 def setLastSync(app, days_ago: int) -> None:
     value = (nowDatetime() - timedelta(days=days_ago)).replace(microsecond=0).isoformat()
     with db.transaction(app.conn):
-        meta_repo.setMeta(app.conn, meta_repo.META_LAST_SYNC_AT, value)
+        account_repo.setAccountValue(app.conn, "last_sync_at", value)
     app.refreshLastSync()
 
 
@@ -906,8 +906,8 @@ def testEnterInDaysEntryDoesNotSaveSettings(configured, tk_root):
 def forgetOwnStats(conn) -> None:
     """成績を保存する前の版で同期した DB と同じ状態にする。"""
     with db.transaction(conn):
-        conn.execute("DELETE FROM my_game_stats")
-        meta_repo.deleteMeta(conn, meta_repo.META_LIST_READ_VERSION)
+        conn.execute("DELETE FROM account_game_stats")
+        account_repo.setAccountValue(conn, "list_read_version", None)
 
 
 def testUpdateReportsOwnStatsFilledIntoExistingGames(configured, tk_root):

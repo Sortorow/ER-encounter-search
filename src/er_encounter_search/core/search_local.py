@@ -10,7 +10,7 @@ import sqlite3
 from collections.abc import Collection
 
 from er_encounter_search.core.character_match import CharacterChoice, sortChoices
-from er_encounter_search.core.normalize import normalizeNickname
+from er_encounter_search.normalize import normalizeNickname
 from er_encounter_search.store import participant_repo
 from er_encounter_search.store.participant_repo import PlayerSummary
 

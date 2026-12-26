@@ -9,6 +9,7 @@ import pytest
 
 from er_encounter_search.store import db
 from fakes import TEST_API_KEY, QueuedTransport, jsonResponse, makeClient
+from game_data import addGame, player
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "spike_l10n.py"
 DOWNLOAD_URL = "https://cdn.example.invalid/l10n/Japanese.txt?sig=secret-token"
@@ -151,20 +152,17 @@ def testAnalyzeEmptyText():
 def makeDb(path: Path) -> None:
     """キャラクター番号だけを持つ、小さな DB を作る。"""
     conn = db.openDb(path)
+    others = {
+        1: [
+            player("A", "enemy", 2, 2, character_num=1),
+            player("B", "enemy", 2, 2, character_num=99),
+        ],
+        2: [player("A", "enemy", 2, 2, character_num=99)],
+        3: [player("C", "enemy", 2, 2, character_num=None)],
+    }
     try:
         for game_id, my_char in ((1, 1), (2, 1), (3, 2), (4, None)):
-            conn.execute(
-                "INSERT INTO my_games (game_id, start_dtm, matching_mode, my_nickname, "
-                "my_team_number, my_character_num, fetched_at) "
-                "VALUES (?, '2026-12-01T00:00:00+09:00', 3, 'Me', 1, ?, '2026-12-01')",
-                (game_id, my_char),
-            )
-        for game_id, nickname, char in ((1, "A", 1), (1, "B", 99), (2, "A", 99), (3, "C", None)):
-            conn.execute(
-                "INSERT INTO encounters (game_id, nickname, nickname_norm, relation, "
-                "character_num) VALUES (?, ?, ?, 'enemy', ?)",
-                (game_id, nickname, nickname.lower(), char),
-            )
+            addGame(conn, game_id, my_character=my_char, participants=others.get(game_id, ()))
     finally:
         conn.close()
 

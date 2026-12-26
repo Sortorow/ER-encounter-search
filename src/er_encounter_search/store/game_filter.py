@@ -15,6 +15,7 @@ class GameFilter:
     終わりが次の始まりと同じ日時でも、試合が両方に入らないようにするため)。
     """
 
+    account_id: int | None = None  # このアカウントの試合だけ
     modes: Collection[int] | None = None  # このモードの試合だけ。空なら、どの試合も当てはまらない
     since: str | None = None  # この日時以降に始まった試合だけ
     until: str | None = None  # この日時より前に始まった試合だけ
@@ -23,12 +24,15 @@ class GameFilter:
     excluded_modes: Collection[int] = ()  # このモードの試合を除く(modes にあっても除く)
 
     def toSql(self) -> tuple[list[str], dict[str, object]]:
-        """my_games(別名 g)の条件の式と、その値(名前付き)。
+        """games(別名 g)と account_games(別名 a)の条件の式と、その値(名前付き)。
 
         日時は、文字列ではなく unixepoch() で比べる(オフセットの違う値が混ざっても正しくなる)。
         """
         conditions: list[str] = []
         params: dict[str, object] = {}
+        if self.account_id is not None:
+            conditions.append("a.account_id = :account_id")
+            params["account_id"] = self.account_id
         if self.modes is not None:
             conditions.append(f"g.matching_mode IN ({_placeholders('mode', self.modes, params)})")
         if self.excluded_modes:
@@ -41,10 +45,10 @@ class GameFilter:
             conditions.append("unixepoch(g.start_dtm) < unixepoch(:until)")
             params["until"] = self.until
         if self.character_num is not None:
-            conditions.append("g.my_character_num = :my_character_num")
+            conditions.append("a.character_num = :my_character_num")
             params["my_character_num"] = self.character_num
         if self.max_rank is not None:
-            conditions.append("g.my_game_rank <= :max_rank")
+            conditions.append("a.game_rank <= :max_rank")
             params["max_rank"] = self.max_rank
         return conditions, params
 

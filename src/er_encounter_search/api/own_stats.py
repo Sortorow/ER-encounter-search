@@ -5,7 +5,8 @@
 - 文字列の値(他人の名前が入りうる)。
   ただし killDetails と deathDetails は、JSON を読んで数値の辞書にする
 - killer か UserNum を含むキー
-- my_games にすでにあるキー(gameId、startDtm、matchingMode、characterNum、gameRank など)
+- 試合の表(games、account_games)にすでにあるキー(gameId、startDtm、matchingMode、characterNum、
+  gameRank など)
 - キーが数字でない辞書(creditSource。キーに何が入るか決まっていない)
 - bot の印(mlbot)
 - 公式リファレンスで使われていないとされたキー(battleZone で始まるキー、
@@ -37,7 +38,7 @@ DETAIL_COUNT_KEYS = frozenset({"killDetails", "deathDetails"})
 # 末尾に数字が付いたもの(causeOfDeath2 など)も、同じ扱いにする
 EXCLUDED_KEYS = frozenset(
     {
-        # my_games にあるもの
+        # 試合の表にあるもの
         "nickname",
         "gameId",
         "matchingMode",

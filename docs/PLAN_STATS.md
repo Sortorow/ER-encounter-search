@@ -172,7 +172,7 @@ S2-3b で、自分のキャラの切り口に平均の列を足し、切り口�
 ### 4.2 保存のしかた
 
 ```sql
--- 自分の行の成績(スキーマのバージョン4)
+-- 自分の行の成績(スキーマのバージョン4。バージョン6で account_game_stats に置き換えた)
 CREATE TABLE my_game_stats (
   game_id       INTEGER PRIMARY KEY REFERENCES my_games(game_id) ON DELETE CASCADE,
   stats_json    TEXT NOT NULL,     -- 許可したキーだけを入れた JSON
@@ -193,7 +193,7 @@ CREATE TABLE my_game_stats (
   - 許可リストのキーが1つもない行も、空の成績(`{}`)として保存します。同じ試合を何度も埋めに行かないためです。
   - `killDetails`、`deathDetails` は、JSON の文字列を読み、キーが数字で値が整数の辞書になったときだけ保存します(1章の例外)。読めなければ捨てます。
 - 自分の行の成績は、試合一覧を読むときに取り出します。試合詳細の行(他人の行)を読むときは取り出しません。`parseUserGameRow` に、成績を取り出すかどうかの引数(`with_own_stats`)を足しました。
-- データの削除: `my_games` の行を消すと、外部キーで一緒に消えます。削除の確認の文に、自分の成績も消えることを書き足します。
+- データの削除: 試合の行を消すと、外部キーで一緒に消えます。削除の確認の文に、自分の成績も消えることを書き足します。
 
 ### 4.3 取り直しのしかた(後から埋める)
 
@@ -343,7 +343,8 @@ CREATE TABLE rank_snapshots (
 | --- | --- | --- |
 | 4 | `my_game_stats` を足す | S2-1 |
 | 5 | `game_names` を足し、`character_names` を移して消す | S2-2 |
-| 6 | `seasons` と `rank_snapshots` を足す | S3-1、S3-2 |
+| 6 | 複数のアカウントを持てる形に作り替える(`my_game_stats` は `account_game_stats` になる。PLAN.md 13章) | PLAN_REFACTORING.md の R5-1 |
+| 7 | `seasons` と `rank_snapshots`(アカウントの列を持つ)を足す | S3-1、S3-2 |
 
 - 新しい版の DB は、古い exe では開けません(`SchemaVersionError`)。新しい exe を使い始めたら、古い exe は使わないようにします。exe はフォルダごとコピーし直します。
 

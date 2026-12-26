@@ -75,7 +75,7 @@ def makeSyncJob(
         should_cancel: Callable[[], bool], on_event: Callable[[SyncEvent], None]
     ) -> SyncAllResult:
         with held_lock if held_lock is not None else acquireSyncLock(db_path):
-            conn = openDb(db_path)
+            conn = openDb(db_path, lock_held=True)
             try:
                 return syncAll(
                     client_factory(),

@@ -50,7 +50,7 @@ from er_encounter_search.core.my_games_sync import (
 )
 from er_encounter_search.domain import API_HISTORY_DAYS
 from er_encounter_search.store import name_repo
-from er_encounter_search.store.db import SchemaVersionError
+from er_encounter_search.store.db import DbUpgradeError, SchemaVersionError
 from er_encounter_search.store.sync_lock import SyncLockedError
 
 STEP_COUNT = 3
@@ -263,6 +263,7 @@ EXPECTED_ERRORS = (
     ApiKeyNotFoundError,
     SyncLockedError,
     SchemaVersionError,
+    DbUpgradeError,
 )
 
 

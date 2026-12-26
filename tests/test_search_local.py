@@ -4,11 +4,11 @@ import pytest
 
 from er_encounter_search.api.models import UserGameRow
 from er_encounter_search.core.character_match import CharacterChoice
-from er_encounter_search.core.normalize import normalizeNickname
 from er_encounter_search.core.search_local import (
     listEncounterCharacters,
     searchPlayers,
 )
+from er_encounter_search.normalize import normalizeNickname
 from er_encounter_search.store import db, game_repo, name_repo, participant_repo
 from er_encounter_search.store.participant_repo import (
     SORT_ALLY,
@@ -18,6 +18,7 @@ from er_encounter_search.store.participant_repo import (
     escapeLike,
     listEncounters,
 )
+from game_data import saveOthers
 
 # 文字列として比べると順番が逆になる日時(G2 が最も新しいが、文字列では G1 より前)
 G1_START = "2026-12-10T21:00:00+09:00"  # 12:00 UTC
@@ -32,13 +33,11 @@ def conn():
     connection.close()
 
 
-def encounter(game_id: int, nickname: str, relation: str = "enemy", **overrides):
+def encounter(nickname: str, relation: str = "enemy", **overrides):
     values = {
-        "game_id": game_id,
         "nickname": nickname,
         "nickname_norm": normalizeNickname(nickname),
-        "relation": relation,
-        "team_number": 2,
+        "team_number": 1 if relation == "ally" else 2,
         "character_num": 20,
         "game_rank": 5,
         "pre_made": 1,
@@ -48,7 +47,7 @@ def encounter(game_id: int, nickname: str, relation: str = "enemy", **overrides)
         "bot_level": 0,
     }
     values.update(overrides)
-    return participant_repo.EncounterRow(**values)
+    return participant_repo.ParticipantRow(**values)
 
 
 def addGame(conn, game_id: int, start_dtm: str, rows, *, mode: int = 2, my_rank: int = 4):
@@ -68,12 +67,12 @@ def addGame(conn, game_id: int, start_dtm: str, rows, *, mode: int = 2, my_rank:
     )
     with db.transaction(conn):
         game_repo.insertMyGames(conn, [my_row], "T")
-        participant_repo.replaceEncounters(conn, game_id, [row(game_id) for row in rows])
+        saveOthers(conn, game_id, rows)
 
 
 def enc(nickname: str, relation: str = "enemy", **overrides):
-    """addGame に渡す参加者。game_id は addGame が埋める。"""
-    return lambda game_id: encounter(game_id, nickname, relation, **overrides)
+    """addGame に渡す参加者。"""
+    return encounter(nickname, relation, **overrides)
 
 
 def names(results) -> list[str]:
@@ -375,9 +374,7 @@ def testSearchWorksWhileAnotherConnectionIsWriting(tmp_path):
         # 同期のスレッドが、トランザクションを開いたまま書いている途中
         writer.execute("BEGIN IMMEDIATE")
         try:
-            participant_repo.replaceEncounters(
-                writer, 1, [encounter(1, "Player01"), encounter(1, "Player02")]
-            )
+            saveOthers(writer, 1, [encounter("Player01"), encounter("Player02")])
             started = time.monotonic()
             # 確定済みの内容で、待たずに答える(busy_timeout の5秒を待っていない)
             assert search(reader, "player") == ["Player01"]

@@ -193,16 +193,17 @@ def loadUsedCharacterNums(db_path: Path) -> dict[str, Counter[int]] | None:
         encounters = Counter(
             dict(
                 conn.execute(
-                    "SELECT character_num, COUNT(*) FROM encounters "
-                    "WHERE character_num IS NOT NULL GROUP BY character_num"
+                    "SELECT p.character_num, COUNT(*) FROM participants p "
+                    "JOIN account_games a ON a.game_id = p.game_id AND a.seat != p.seat "
+                    "WHERE p.character_num IS NOT NULL GROUP BY p.character_num"
                 ).fetchall()
             )
         )
         my_games = Counter(
             dict(
                 conn.execute(
-                    "SELECT my_character_num, COUNT(*) FROM my_games "
-                    "WHERE my_character_num IS NOT NULL GROUP BY my_character_num"
+                    "SELECT character_num, COUNT(*) FROM account_games "
+                    "WHERE character_num IS NOT NULL GROUP BY character_num"
                 ).fetchall()
             )
         )

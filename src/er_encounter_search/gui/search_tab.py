@@ -21,7 +21,6 @@ from er_encounter_search.core.character_match import (
     resolveCharacterFilter,
     suggestCharacters,
 )
-from er_encounter_search.core.normalize import normalizeNickname
 from er_encounter_search.core.search_local import (
     DEFAULT_SORT,
     listEncounterCharacters,
@@ -37,6 +36,7 @@ from er_encounter_search.display import (
     formatRelation,
 )
 from er_encounter_search.gui.widgets import ColumnSpec, HeadingSorter, SuggestEntry, makeTree
+from er_encounter_search.normalize import normalizeNickname
 from er_encounter_search.store import name_repo, participant_repo
 from er_encounter_search.store.db import readDataVersion
 from er_encounter_search.store.participant_repo import (

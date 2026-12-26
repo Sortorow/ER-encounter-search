@@ -9,7 +9,7 @@ from er_encounter_search import __main__ as cli
 from er_encounter_search import config as config_module
 from er_encounter_search.api.client import TransportResponse
 from er_encounter_search.app_log import LOG_FILE_NAME
-from er_encounter_search.store import db, game_repo, meta_repo, participant_repo
+from er_encounter_search.store import account_repo, db, game_repo, participant_repo
 from er_encounter_search.store.sync_lock import SYNC_LOCKED_MESSAGE, acquireSyncLock
 from er_encounter_search.time_util import nowDatetime
 from fakes import (
@@ -158,7 +158,7 @@ def testSyncRefusesWhileAnotherSyncHoldsTheLock(fake_server, capsys, command):
 
 
 def detailStatuses(conn) -> dict[int, str]:
-    rows = conn.execute("SELECT game_id, detail_status FROM my_games")
+    rows = conn.execute("SELECT game_id, detail_status FROM games")
     return {row["game_id"]: row["detail_status"] for row in rows}
 
 
@@ -350,7 +350,7 @@ def setLastSyncDaysAgo(days: int) -> None:
     conn = openTestDb()
     try:
         with db.transaction(conn):
-            meta_repo.setMeta(conn, meta_repo.META_LAST_SYNC_AT, value)
+            account_repo.setAccountValue(conn, "last_sync_at", value)
     finally:
         conn.close()
 
@@ -467,6 +467,13 @@ def countRows(sql: str) -> int:
         conn.close()
 
 
+# 自分以外の参加者の数
+OTHERS_QUERY = (
+    "SELECT COUNT(*) FROM participants p "
+    "JOIN account_games a ON a.game_id = p.game_id AND a.seat != p.seat"
+)
+
+
 def testDeleteDataWithoutYesOnlyShowsTarget(synced_server, fixed_now, capsys):
     assert cli.main(["delete-data", "--all"]) == cli.EXIT_OK
     output = capsys.readouterr().out
@@ -477,18 +484,18 @@ def testDeleteDataWithoutYesOnlyShowsTarget(synced_server, fixed_now, capsys):
     assert "直近90日の試合なので、「同期」を押すと取り直せます。" in output
     assert "--yes を付けて" in output
     # 数えるだけで、何も消さない
-    assert countRows("SELECT COUNT(*) FROM my_games") == 20
-    assert countRows("SELECT COUNT(*) FROM encounters") == 43
+    assert countRows("SELECT COUNT(*) FROM games") == 20
+    assert countRows(OTHERS_QUERY) == 43
 
 
 def testDeleteDataOlderThanDays(synced_server, fixed_now, capsys):
-    rank_encounters = countRows(f"SELECT COUNT(*) FROM encounters WHERE game_id = {RANK_GAME_ID}")
+    rank_encounters = countRows(f"{OTHERS_QUERY} WHERE p.game_id = {RANK_GAME_ID}")
     assert cli.main(["delete-data", "--older-than-days", "5", "--yes"]) == cli.EXIT_OK
     output = capsys.readouterr().out
     # 2026-12-10 12:00 より前は、12-07 の Rank の3試合(詳細があるのは 1003 だけ)
     assert f"試合 3 件と、その参加者 延べ {rank_encounters} 人を削除しました" in output
-    assert countRows("SELECT COUNT(*) FROM my_games") == 17
-    assert countRows("SELECT COUNT(*) FROM encounters") == 43 - rank_encounters
+    assert countRows("SELECT COUNT(*) FROM games") == 17
+    assert countRows(OTHERS_QUERY) == 43 - rank_encounters
 
     # Rank の試合だけにいた Player09 は、検索にも出ない
     assert cli.main(["search", "player09"]) == cli.EXIT_OK
@@ -502,7 +509,7 @@ def testDeleteDataNothingToDelete(synced_server, fixed_now, capsys):
     assert "削除する試合はありません" in capsys.readouterr().out
     assert cli.main(["delete-data", "--older-than-days", "365", "--yes"]) == cli.EXIT_OK
     assert "削除する試合はありませんでした" in capsys.readouterr().out
-    assert countRows("SELECT COUNT(*) FROM my_games") == 20
+    assert countRows("SELECT COUNT(*) FROM games") == 20
 
 
 def testUpdateSkipsDeletedGamesButSyncRestoresThem(synced_server, fixed_now, monkeypatch, capsys):
@@ -513,7 +520,7 @@ def testUpdateSkipsDeletedGamesButSyncRestoresThem(synced_server, fixed_now, mon
     # 最新の情報を取得: 削除した試合は取り直さない(1ページ目がすべて削除した範囲なので止まる)
     assert cli.main(["update"]) == cli.EXIT_OK
     capsys.readouterr()
-    assert countRows("SELECT COUNT(*) FROM my_games") == 0
+    assert countRows("SELECT COUNT(*) FROM games") == 0
     assert synced_server.countRequests("/v1/user/games/uid/") == 1
     assert synced_server.countRequests("/v1/games/") == 0
 
@@ -522,17 +529,17 @@ def testUpdateSkipsDeletedGamesButSyncRestoresThem(synced_server, fixed_now, mon
     assert cli.main(["sync"]) == cli.EXIT_OK
     output = capsys.readouterr().out
     assert "削除した範囲の試合 20 件を取り直しました(新規に含みます)" in output
-    assert countRows("SELECT COUNT(*) FROM my_games") == 20
-    assert countRows("SELECT COUNT(*) FROM encounters") == 43
+    assert countRows("SELECT COUNT(*) FROM games") == 20
+    assert countRows(OTHERS_QUERY) == 43
     assert synced_server.countRequests("/v1/user/games/uid/") == 2
-    assert countRows("SELECT COUNT(*) FROM meta WHERE key = 'deleted_before'") == 0
+    assert countRows("SELECT COUNT(deleted_before) FROM accounts") == 0
 
 
 def testDeleteDataRefusesWhileSyncing(synced_server, fixed_now, capsys):
     with acquireSyncLock(configuredDbPath()):
         assert cli.main(["delete-data", "--all", "--yes"]) == cli.EXIT_SYNC_LOCKED
     assert SYNC_LOCKED_MESSAGE in capsys.readouterr().err
-    assert countRows("SELECT COUNT(*) FROM my_games") == 20
+    assert countRows("SELECT COUNT(*) FROM games") == 20
     # 終わったらロックを外している
     assert cli.main(["delete-data", "--all", "--yes"]) == cli.EXIT_OK
     acquireSyncLock(configuredDbPath()).release()
@@ -541,7 +548,7 @@ def testDeleteDataRefusesWhileSyncing(synced_server, fixed_now, capsys):
 def testDeleteDataRejectsZeroDays(synced_server, capsys):
     assert cli.main(["delete-data", "--older-than-days", "0", "--yes"]) == cli.EXIT_CONFIG_ERROR
     assert "1以上の整数" in capsys.readouterr().err
-    assert countRows("SELECT COUNT(*) FROM my_games") == 20
+    assert countRows("SELECT COUNT(*) FROM games") == 20
 
 
 @pytest.mark.parametrize(
@@ -566,8 +573,8 @@ def testUpdateFillsOwnStatsOfExistingGames(fake_server, capsys):
     conn = openTestDb()
     try:
         with db.transaction(conn):
-            conn.execute("DELETE FROM my_game_stats")
-            meta_repo.deleteMeta(conn, meta_repo.META_LIST_READ_VERSION)
+            conn.execute("DELETE FROM account_game_stats")
+            account_repo.setAccountValue(conn, "list_read_version", None)
     finally:
         conn.close()
     fake_server.requests.clear()

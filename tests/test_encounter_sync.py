@@ -19,6 +19,7 @@ from er_encounter_search.core.encounter_sync import (
 )
 from er_encounter_search.store import db, game_repo, meta_repo
 from fakes import FakeErServer, loadFixture, makeClient, makeGameRow
+from game_data import loadOthers
 
 MY_NICKNAME = "MyPlayer"
 TARGET_MODES = (2, 3)
@@ -63,14 +64,13 @@ def runSync(conn, server, now=LATE_NOW, **kwargs):
 
 def statusOf(conn, game_id: int) -> tuple[str, int]:
     row = conn.execute(
-        "SELECT detail_status, detail_attempts FROM my_games WHERE game_id = ?", (game_id,)
+        "SELECT detail_status, detail_attempts FROM games WHERE game_id = ?", (game_id,)
     ).fetchone()
     return row["detail_status"], row["detail_attempts"]
 
 
 def encountersOf(conn, game_id: int) -> dict[str, dict]:
-    rows = conn.execute("SELECT * FROM encounters WHERE game_id = ?", (game_id,))
-    return {row["nickname"]: dict(row) for row in rows}
+    return {row["nickname"]: row for row in loadOthers(conn, game_id)}
 
 
 def withoutRankOne(rows: list[dict]) -> list[dict]:
@@ -135,7 +135,7 @@ def testParticipantColumnsAndBotValuesAreStored(conn):
     assert (player02["ml_bot"], player02["is_ml_bot"], player02["bot_level"]) == (1, None, None)
 
 
-def testDuplicateNicknameKeepsFirstRow(conn):
+def testRowsWithTheSameNicknameAreAllKept(conn):
     rows = copy.deepcopy(RANK_ROWS)
     duplicate = copy.deepcopy(next(row for row in rows if row["nickname"] == "Player01"))
     duplicate["teamNumber"] = 5  # 2つ目の行は自分のチームにしておく
@@ -143,10 +143,20 @@ def testDuplicateNicknameKeepsFirstRow(conn):
     insertMyGames(conn, [RANK_GAME_ID])
     runSync(conn, FakeErServer({}, game_details={RANK_GAME_ID: rows}))
 
-    stored = encountersOf(conn, RANK_GAME_ID)
-    assert len(stored) == 23
-    assert stored["Player01"]["relation"] == "enemy"
-    assert stored["Player01"]["team_number"] == 2
+    stored = loadOthers(conn, RANK_GAME_ID)
+    assert len(stored) == 24
+    relations = [row["relation"] for row in stored if row["nickname"] == "Player01"]
+    assert relations == ["enemy", "ally"]
+
+
+def testMyRowIsStoredAsAParticipant(conn):
+    insertMyGames(conn, [RANK_GAME_ID])
+    runSync(conn, FakeErServer({}, game_details={RANK_GAME_ID: RANK_ROWS}))
+    row = conn.execute(
+        "SELECT n.nickname FROM account_games a JOIN participant_names n USING (game_id, seat)"
+    ).fetchone()
+    assert row["nickname"] == MY_NICKNAME
+    assert conn.execute("SELECT COUNT(*) FROM participants").fetchone()[0] == len(RANK_ROWS)
 
 
 def testInProgressGameIsPendingThenCompleted(conn):
@@ -185,7 +195,7 @@ def testRefetchDoesNotConflictWithPrimaryKey(conn):
     insertMyGames(conn, [RANK_GAME_ID])
     server = FakeErServer({}, game_details={RANK_GAME_ID: RANK_ROWS})
     runSync(conn, server)
-    conn.execute("UPDATE my_games SET detail_status = 'none'")
+    conn.execute("UPDATE games SET detail_status = 'none'")
 
     result = runSync(conn, server)
     assert result.completed == 1
@@ -306,7 +316,7 @@ def testSelectDetailTargets(conn):
     cobalt_ids = {row["gameId"] for row in LIST_ROWS if row["matchingMode"] == 6}
     assert cobalt_ids  # フィクスチャに Cobalt が1件ある
     conn.executemany(
-        "UPDATE my_games SET detail_status = ?, detail_attempts = ? WHERE game_id = ?",
+        "UPDATE games SET detail_status = ?, detail_attempts = ? WHERE game_id = ?",
         [
             ("complete", 0, 1001),
             ("failed", DETAIL_MAX_ATTEMPTS, 1002),
@@ -324,7 +334,6 @@ def testSelectDetailTargets(conn):
     # 古い順(開始時刻の昇順)
     starts = [datetime.fromisoformat(target.start_dtm) for target in targets]
     assert starts == sorted(starts)
-    assert all(target.my_nickname == MY_NICKNAME for target in targets)
     assert game_repo.selectDetailTargets(conn, (), DETAIL_MAX_ATTEMPTS) == []
 
 
@@ -437,7 +446,7 @@ def testFormatChangeIsNoticedWhenExactlyTheLimitIsLeft(conn, many_games):
         if game_id <= MAX_SHAPE_FAILURES:
             many_games.game_details[game_id] = breakRows(many_games.game_details[game_id])
         else:
-            conn.execute("DELETE FROM my_games WHERE game_id = ?", (game_id,))
+            conn.execute("DELETE FROM games WHERE game_id = ?", (game_id,))
     with pytest.raises(ApiResponseError):
         runSync(conn, many_games)
     assert statusOf(conn, 1) == ("none", 0)
@@ -468,7 +477,7 @@ def testCancelBeforeTheProbeDoesNotCountFailures(conn, many_games):
 
 
 def testCancelledRunRetriesWithTheNewVersionNextTime(conn, many_games):
-    conn.execute("UPDATE my_games SET detail_status = 'failed', detail_attempts = 3")
+    conn.execute("UPDATE games SET detail_status = 'failed', detail_attempts = 3")
     # 版の記録がない DB(この版より前のアプリで同期したもの)でも、あきらめた試合を取り直す
     first = runSync(conn, many_games, should_cancel=lambda: len(many_games.requests) >= 2)
     assert (first.total, first.completed) == (8, 2)

@@ -1,6 +1,6 @@
 import pytest
 
-from er_encounter_search.core.normalize import normalizeNickname
+from er_encounter_search.normalize import normalizeNickname
 
 
 @pytest.mark.parametrize(

@@ -2,18 +2,18 @@
 
 読み方は2つある(画面のボタンと CLI のコマンドに対応する。PLAN.md 13章)。
 - 差分(full=False。画面の「最新の情報を取得」、CLI の update と sync-my-games)
-  - 停止条件は、一覧を今の読み方の版で最後まで読んだことがあるか(meta の list_read_version)で
+  - 停止条件は、一覧を今の読み方の版で最後まで読んだことがあるか(accounts の list_read_version)で
     切り替える。
     - あるとき: ページ内の全行が「保存済み」か「削除した範囲」なら止める
     - ないとき(初回、初回が中断された後、アプリの更新で版が上がった後): 最後のページまで読む
-  - データを削除した範囲(meta の deleted_before より前に始まった試合)は保存しない。
+  - データを削除した範囲(accounts の deleted_before より前に始まった試合)は保存しない。
     削除した試合が、境目のページから戻ってこないようにするため。
 - 全体(full=True。画面の「同期」、CLI の sync)
   - API が返す一覧(直近90日分)を最後まで読み、保存していない試合をすべて保存する。
     削除した範囲の試合も取り直す。最後まで読めたら deleted_before を消す。
 
 自分の成績(PLAN_STATS.md 4.2節、4.3節):
-- 新しい試合を保存するときに、その行の成績(own_stats)も my_game_stats に保存する。
+- 新しい試合を保存するときに、その行の成績(own_stats)も account_game_stats に保存する。
 - すでにある試合で、成績がまだないものと、古い許可リストの版で保存したものにも、成績を埋める。
 - 差分でも、成績を埋めた試合があるページでは止まらない。
 
@@ -34,7 +34,7 @@ from er_encounter_search.api import models, own_stats
 from er_encounter_search.api.client import ErApiClient
 from er_encounter_search.api.errors import ApiResponseError
 from er_encounter_search.api.models import UserGameRow
-from er_encounter_search.store import game_repo, meta_repo
+from er_encounter_search.store import account_repo, game_repo, meta_repo
 from er_encounter_search.store.db import transaction
 from er_encounter_search.time_util import nowIso
 
@@ -163,7 +163,7 @@ def syncMyGames(
     on_progress: Callable[[MyGamesProgress], None] | None = None,
     now: Callable[[], str] = nowIso,
 ) -> MyGamesSyncResult:
-    """自分の試合一覧を取得し、新しい試合を my_games に保存する。
+    """自分の試合一覧を取得し、新しい試合を保存する。
 
     full が True なら最後のページまで読み、削除した範囲の試合も取り直す(モジュールの説明を参照)。
     キャンセルはページの合間で受け付ける。中断しても、そのページまでの行は保存されている。
@@ -177,10 +177,14 @@ def syncMyGames(
         )
 
     read_version = _readVersion()
-    backfill_done = meta_repo.getMeta(conn, meta_repo.META_LIST_READ_VERSION) == read_version
-    deleted_before_text = meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE)
+    account = account_repo.loadAccount(conn)
+    if account.nickname != my_nickname:
+        account_repo.setAccountValue(conn, "nickname", my_nickname)
+    backfill_done = account.list_read_version == read_version
     deleted_before = (
-        datetime.fromisoformat(deleted_before_text) if deleted_before_text is not None else None
+        datetime.fromisoformat(account.deleted_before)
+        if account.deleted_before is not None
+        else None
     )
     read_to_end = full or not backfill_done
     totals = _Totals()
@@ -236,12 +240,10 @@ def syncMyGames(
     with transaction(conn):
         if read_to_end:
             # ここに来るのは最後のページまで読み切ったときだけ
-            meta_repo.setMeta(conn, meta_repo.META_LIST_READ_VERSION, read_version)
-            for key in meta_repo.LEGACY_LIST_READ_KEYS:
-                meta_repo.deleteMeta(conn, key)
+            account_repo.setAccountValue(conn, "list_read_version", read_version)
             backfill_done = True
         if full:
             # API が返す分はすべて取り直したので、削除した範囲の記録は要らない
-            meta_repo.deleteMeta(conn, meta_repo.META_DELETED_BEFORE)
-        meta_repo.setMeta(conn, meta_repo.META_LAST_SYNC_AT, now())
+            account_repo.setAccountValue(conn, "deleted_before", None)
+        account_repo.setAccountValue(conn, "last_sync_at", now())
     return totals.toResult(cancelled=False, backfill_done=backfill_done)

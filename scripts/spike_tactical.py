@@ -258,8 +258,8 @@ def summarizeOwnGames(db_path: Path) -> dict[str, Any] | str:
         return f"DB を開けません({type(error).__name__})"
     try:
         rows = conn.execute(
-            "SELECT g.matching_mode, s.stats_json FROM my_game_stats s"
-            " JOIN my_games g ON g.game_id = s.game_id"
+            "SELECT g.matching_mode, s.stats_json FROM account_game_stats s"
+            " JOIN games g ON g.game_id = s.game_id"
         ).fetchall()
     except sqlite3.Error as error:
         return f"成績を読めません({type(error).__name__})"

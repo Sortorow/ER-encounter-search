@@ -36,7 +36,7 @@ UNRANKED_MODES = frozenset(mode.number for mode in GAME_MODES if not mode.counts
 # 設定の「対象モード」と、画面のモードの絞り込みの既定値
 DEFAULT_MODES = (MODE_NORMAL, MODE_RANK)
 
-# 自分から見た関係。DB の encounters.relation に入るのは ally と enemy だけ
+# 自分から見た関係。DB には入れず、チームの番号を比べて決める(store/participant_repo.py)
 RELATION_SELF = "self"
 RELATION_ALLY = "ally"
 RELATION_ENEMY = "enemy"

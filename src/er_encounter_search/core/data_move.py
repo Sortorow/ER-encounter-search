@@ -9,9 +9,9 @@ prepareDataDir が 1〜3 を行い、失敗したら保存先は元のまま。
 2. openDataDir: 新しいフォルダの設定ファイルと DB を開けることを確かめる。開けないデータ(新しい版の
    DB など)に切り替えると、起動し直しても直らないため。
 3. 保存先の記録(config.saveDataDir)を書き換える。
-4. removeOldData(今のデータを移したとき): 元のフォルダの、このツールのファイルだけを消す。ログと、
-   読めなかった設定ファイルの控えは、新しいフォルダに移す。フォルダは消さない(exe のフォルダの
-   こともあるため)。消せなかったファイルは返す。
+4. removeOldData(今のデータを移したとき): 元のフォルダの、このツールのファイルだけを消す。ログ、
+   読めなかった設定ファイルの控え、形を新しくする前の DB の控えは、新しいフォルダに移す。
+   フォルダは消さない(exe のフォルダのこともあるため)。消せなかったファイルは返す。
 
 同期のロックは呼び出す側が取る(画面は app.py、データの削除と同じ)。
 """
@@ -37,8 +37,15 @@ from er_encounter_search.config import (
     saveConfig,
     saveDataDir,
 )
-from er_encounter_search.store.db import SchemaVersionError, copyDb, openDb, quickCheck
-from er_encounter_search.store.sync_lock import SYNC_LOCK_SUFFIX
+from er_encounter_search.store.db import (
+    BACKUP_SUFFIX,
+    DbUpgradeError,
+    SchemaVersionError,
+    copyDb,
+    openDb,
+    quickCheck,
+)
+from er_encounter_search.store.sync_lock import SYNC_LOCK_SUFFIX, SyncLockedError
 
 # DB の付属のファイル(WAL、共有メモリ、同期のロック)
 DB_SIDE_SUFFIXES = ("-wal", "-shm", SYNC_LOCK_SUFFIX)
@@ -48,9 +55,16 @@ WRITE_TEST_NAME = ".er_encounter_search_write_test"
 # OneDrive の同期のフォルダを指す環境変数
 ONEDRIVE_ENV_NAMES = ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")
 # なくても動くファイル。保存先を変えた後に移す(移せなくても、保存先は変わる)
-EXTRA_FILE_NAMES = (*LOG_FILE_NAMES, BROKEN_CONFIG_FILE_NAME)
+EXTRA_FILE_NAMES = (*LOG_FILE_NAMES, BROKEN_CONFIG_FILE_NAME, DB_FILE_NAME + BACKUP_SUFFIX)
 # 保存先の設定ファイルか DB を開けないときの例外
-OPEN_ERRORS = (ConfigError, SchemaVersionError, sqlite3.Error, OSError)
+OPEN_ERRORS = (
+    ConfigError,
+    SchemaVersionError,
+    DbUpgradeError,
+    SyncLockedError,
+    sqlite3.Error,
+    OSError,
+)
 
 
 class DataMoveError(Exception):

@@ -83,7 +83,7 @@ from er_encounter_search.gui.sync_controller import (
 )
 from er_encounter_search.gui.sync_worker import SyncWorker, WorkerMessage
 from er_encounter_search.gui.widgets import Tab
-from er_encounter_search.store import meta_repo
+from er_encounter_search.store import account_repo, meta_repo
 from er_encounter_search.time_util import nowDatetime
 
 WINDOW_TITLE = "ER Encounter"
@@ -330,7 +330,7 @@ class EncounterApp:
         if self.conn is None:
             self.last_sync_var.set("")
             return
-        value = meta_repo.getMeta(self.conn, meta_repo.META_LAST_SYNC_AT)
+        value = account_repo.loadAccount(self.conn).last_sync_at
         if value is None:
             self.last_sync_var.set("最終同期: まだ同期していません")
             self._showSyncWarning(None)

@@ -31,8 +31,7 @@ from er_encounter_search.api.client import ErApiClient
 from er_encounter_search.api.errors import ApiNotFoundError, ApiResponseError
 from er_encounter_search.api.models import GameRows, UserGameRow
 from er_encounter_search.app_log import describeError
-from er_encounter_search.core.normalize import normalizeNickname
-from er_encounter_search.domain import RELATION_ALLY, RELATION_ENEMY
+from er_encounter_search.normalize import normalizeNickname
 from er_encounter_search.store import game_repo, meta_repo, participant_repo
 from er_encounter_search.store.db import transaction
 from er_encounter_search.time_util import nowDatetime
@@ -73,37 +72,23 @@ class EncounterSyncResult:
     unreadable_count: int = 0
 
 
-def buildEncounters(
-    target: game_repo.DetailTarget, rows: Iterable[UserGameRow]
-) -> list[participant_repo.EncounterRow]:
-    """試合詳細の行から、自分を除いた参加者の行を作る。
-
-    同じニックネームの行が複数あれば、最初の行だけを使う。bot の行も同じように扱う。
-    """
-    encounters: list[participant_repo.EncounterRow] = []
-    seen: set[str] = set()
-    for row in rows:
-        if row.nickname == target.my_nickname or row.nickname in seen:
-            continue
-        seen.add(row.nickname)
-        relation = RELATION_ALLY if row.team_number == target.my_team_number else RELATION_ENEMY
-        encounters.append(
-            participant_repo.EncounterRow(
-                game_id=target.game_id,
-                nickname=row.nickname,
-                nickname_norm=normalizeNickname(row.nickname),
-                relation=relation,
-                team_number=row.team_number,
-                character_num=row.character_num,
-                game_rank=row.game_rank,
-                pre_made=row.pre_made,
-                give_up=row.give_up,
-                ml_bot=row.ml_bot,
-                is_ml_bot=row.is_ml_bot,
-                bot_level=row.bot_level,
-            )
+def buildParticipants(rows: Iterable[UserGameRow]) -> list[participant_repo.ParticipantRow]:
+    """試合詳細の行から、保存する参加者(自分と bot を含む全員)を作る。"""
+    return [
+        participant_repo.ParticipantRow(
+            nickname=row.nickname,
+            nickname_norm=normalizeNickname(row.nickname),
+            team_number=row.team_number,
+            character_num=row.character_num,
+            game_rank=row.game_rank,
+            pre_made=row.pre_made,
+            give_up=row.give_up,
+            ml_bot=row.ml_bot,
+            is_ml_bot=row.is_ml_bot,
+            bot_level=row.bot_level,
         )
-    return encounters
+        for row in rows
+    ]
 
 
 def _isFinished(rows: Iterable[UserGameRow]) -> bool:
@@ -119,7 +104,8 @@ def _processGame(
 ) -> str:
     """1試合分の行を保存し、新しい detail_status を返す。"""
     rows = game_rows.rows
-    if not any(row.nickname == target.my_nickname for row in rows):
+    my_nicknames = game_repo.loadMyNicknames(conn, target.game_id)
+    if not any(row.nickname in my_nicknames for row in rows):
         raise MyRowNotFoundError(f"試合 {target.game_id} に自分の行がありません")
 
     elapsed = now - datetime.fromisoformat(target.start_dtm)
@@ -130,7 +116,7 @@ def _processGame(
         return game_repo.DETAIL_PENDING
 
     with transaction(conn):
-        participant_repo.replaceEncounters(conn, target.game_id, buildEncounters(target, rows))
+        participant_repo.replaceParticipants(conn, target.game_id, buildParticipants(rows))
         game_repo.setDetailComplete(conn, target.game_id, partial=game_rows.skipped > 0)
     return game_repo.DETAIL_COMPLETE
 

@@ -3,13 +3,15 @@
 - 消すのは、自分の試合一覧の行と、その試合の参加者(外部キーの ON DELETE CASCADE で一緒に消える)。
   名前の辞書(キャラクター名など)、最終同期の日時、設定は残す。
 - 範囲は「N 日より前の試合」か「すべての試合」。試合の開始日時で判定する。
-- 削除した範囲(この日時より前)を meta の deleted_before に記録する。
+- 削除した範囲(この日時より前)を accounts の deleted_before に記録する。
   - 「最新の情報を取得」(差分)は、この範囲の試合を取り直さない。
   - 「同期」(全体)は、API が返す直近90日分を取り直し、最後まで読めたら記録を消す
     (core/my_games_sync.py)。90日より前の試合は、同期しても戻らない。
   - 削除はいつも「ある日時より前」なので、記録は日時1つで足りる(何度消したら、いちばん新しい日時)。
 - 削除の後で DB を詰め直し(VACUUM)、WAL も空にする。SQLite は行を消しても、ファイルの中に
   元のデータが残るため。
+- 形を新しくする前の DB の控え(store/db.py)があれば、一緒に消す。残すと、消したはずの名前が
+  ディスクに残るため。
 - 同期と同時には行わない。呼び出し側で同期のロック(store/sync_lock.py)を取る。
 """
 
@@ -18,8 +20,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from er_encounter_search.domain import API_HISTORY_DAYS
-from er_encounter_search.store import game_repo, meta_repo
-from er_encounter_search.store.db import compactDb, transaction
+from er_encounter_search.store import account_repo, game_repo
+from er_encounter_search.store.db import compactDb, findBackup, transaction
 from er_encounter_search.store.game_filter import GameFilter
 
 # 画面の「N 日より前」の初期値
@@ -60,6 +62,7 @@ class DeletionSummary:
     encounter_count: int  # 参加者の延べ人数(bot を含む)
     player_count: int  # 異なるニックネームの数
     unrecoverable_count: int  # 直近90日より前の試合の数(同期しても戻らない)
+    has_backup: bool = False  # 形を新しくする前の DB の控えがあるか(一緒に消す)
 
 
 def parseOlderThanDays(text: str) -> DeletionRange:
@@ -91,6 +94,7 @@ def previewDeletion(
         encounter_count=summary.encounter_count,
         player_count=summary.player_count,
         unrecoverable_count=summary.older_than_count,
+        has_backup=findBackup(conn) is not None,
     )
 
 
@@ -105,14 +109,18 @@ def deleteData(
     summary = previewDeletion(conn, deletion_range, now)
     if summary.game_count == 0:
         return summary
+    # 先に消す。控えだけが残ると、名前が消えていないことに気づけない
+    backup_path = findBackup(conn)
+    if backup_path is not None:
+        backup_path.unlink()
     with transaction(conn):
         # 数えてから消すまでの間に、ほかの接続が書き込まないように、同じトランザクションで数え直す
         summary = previewDeletion(conn, deletion_range, now)
         game_repo.deleteMyGames(conn, deletion_range.toFilter(now))
-        current = meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE)
+        current = account_repo.loadAccount(conn).deleted_before
         cutoff = datetime.fromisoformat(summary.cutoff)
         # 何度消しても、記録するのはいちばん新しい日時(範囲はいつも「ある日時より前」なので)
         if current is None or datetime.fromisoformat(current) < cutoff:
-            meta_repo.setMeta(conn, meta_repo.META_DELETED_BEFORE, summary.cutoff)
+            account_repo.setAccountValue(conn, "deleted_before", summary.cutoff)
     compactDb(conn)
     return summary

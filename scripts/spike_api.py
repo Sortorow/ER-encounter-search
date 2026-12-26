@@ -143,7 +143,8 @@ def findGameInDb(db_path: Path, mode: int) -> tuple[int, int] | None:
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         row = conn.execute(
-            "SELECT game_id, my_team_number FROM my_games WHERE matching_mode = ? "
+            "SELECT game_id, team_number FROM games JOIN account_games USING (game_id) "
+            "WHERE matching_mode = ? "
             "ORDER BY unixepoch(start_dtm) DESC LIMIT 1",
             (mode,),
         ).fetchone()

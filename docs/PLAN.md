@@ -238,6 +238,7 @@ ER-encounter-search/
     setting_items.py        # 設定の1項目の定義に使う部品(文字、数、する/しない、いくつか選ぶ)
     app_log.py              # ログ(保存先の er_encounter.log)。書いてよいものの決まりもここ
     time_util.py            # 日時の共通処理(オフセット付きの ISO 8601)
+    normalize.py            # 検索用のニックネームの正規化(全角と半角、大文字と小文字)
     text_table.py           # CLI の表の整形(全角の文字を2文字分の幅として数える)
     display.py              # 表示用の整形と文(CLI と GUI で共通)
     sync_text.py            # 同期の進み具合と結果を伝える文(端末用と画面用)
@@ -250,12 +251,14 @@ ER-encounter-search/
       models.py             # 使用フィールドだけの dataclass(UserGameRow)と startDtm の正規化
       own_stats.py          # 保存する自分の成績を取り出す(許可リスト。PLAN_STATS.md 4.2節)
     store/
-      db.py                 # 接続、スキーマ作成、マイグレーション(schema_version)、詰め直し、コピー
+      db.py                 # 接続、スキーマ作成、マイグレーション(schema_version。前に控えを取る)、詰め直し、コピー
+      account_migration.py  # 版5の表を、複数のアカウントを持てる版6の表にする(13章)
+      account_repo.py       # 自分のアカウント(accounts)の読み書き。最終同期などの、アカウントごとの記録
       game_filter.py        # 自分の試合を絞り込む条件(GameFilter)
-      game_repo.py          # 自分の試合(my_games)と、自分の成績(my_game_stats)の読み書き
-      participant_repo.py   # 参加者(encounters)の読み書き。プレイヤー検索のクエリもここ
+      game_repo.py          # 自分の試合(games と account_games)と、自分の成績(account_game_stats)の読み書き
+      participant_repo.py   # 参加者(participants と participant_names)の読み書き。プレイヤー検索のクエリもここ
       name_repo.py          # 名前の辞書(game_names)の読み書き
-      meta_repo.py          # meta(同期の記録など)の読み書き
+      meta_repo.py          # meta(名前と値の組)の読み書き
       sync_lock.py          # 同期を同時に1つに限るロック(DB の横のファイルを OS でロックする)。データの削除と保存先の変更も使う
     core/
       sync_all.py           # 同期の手順と、エラーの文面(CLI と GUI で共通)
@@ -263,7 +266,6 @@ ER-encounter-search/
       encounter_sync.py     # 試合詳細の取得と参加者の保存
       game_names.py         # 名前の辞書(キャラクター、アイテム、特性、スキルなど)の取得と保存
       tactical_names.py     # 戦術スキルの名前(PLAN_STATS.md 4.4節)
-      normalize.py          # 検索用の正規化
       search_local.py       # プレイヤー検索
       character_match.py    # プレイヤー検索のキャラの欄の候補と、入力との比べ方
       match_history.py      # 試合の履歴の、参加者の状態と並べ方
@@ -327,24 +329,24 @@ ER-encounter-search/
 - HTTP の送信部分(transport)を注入できるようにし、テストではフィクスチャを返すフェイクに差し替える。
 - **APIキーをログや例外メッセージに出さない。**
 
-**`core/normalize.py`**
+**`normalize.py`**
 - `normalizeNickname(s) = unicodedata.normalize("NFKC", s).casefold().strip()`
 - テストケースに、全角と半角の英数字、大文字と小文字、韓国語、日本語、記号を含める。
 
 **`core/my_games_sync.py`**(自分の試合一覧の差分同期。A・B 共通)
 1. 設定にある自分のニックネームで `getUserId`。見つからなければ「ニックネームが変わっていないか確認してください」と表示して終わる。
-2. `iterUserGames` で先頭のページから読む。ページごとに、**保存する前に**、各 `game_id` がすでに `my_games` にあるかを調べる。
+2. `iterUserGames` で先頭のページから読む。ページごとに、**保存する前に**、各 `game_id` がすでに自分の試合(`account_games`)にあるかを調べる。
 3. 新しい行だけを保存する(`INSERT ... ON CONFLICT(game_id) DO NOTHING`。モードに関係なく全件)。**既存の行は更新しない。** `detail_status` などを上書きしないため。1ページ分の保存を1トランザクションで行う。
-4. **停止条件**は、`meta` の `list_read_version`(一覧を最後のページまで読み終えたときの、読み方の版)で切り替える。版は `PARSER_VERSION`(行の読み方)と `OWN_STATS_KEYS_VERSION`(成績の許可リスト)を合わせたもの。
-   - 今の版と同じとき(差分同期): ページ内の全行がすでに `my_games` にあれば止める。
+4. **停止条件**は、`accounts` の `list_read_version`(一覧を最後のページまで読み終えたときの、読み方の版)で切り替える。版は `PARSER_VERSION`(行の読み方)と `OWN_STATS_KEYS_VERSION`(成績の許可リスト)を合わせたもの。
+   - 今の版と同じとき(差分同期): ページ内の全行がすでに自分の試合にあれば止める。
    - 今の版と違うとき(初回、初回が中断された後、アプリの更新で版が上がった後): 停止条件を使わず、最後のページまで読む。最後まで読めたら今の版を記録する。
    - 読めない行は飛ばして数える。1行も読めないページでは止まらずに次へ進む。最初から3ページ続けて1行も読めなければ(または、最後まで1行も読めなければ)、仕様の変更とみなしてエラーにする。
    - 初回が中断された場合は、次回また先頭から読み直す。既存の行は保存しないので、無駄になるのは一覧の取得回数だけ(450試合で約45回)。
    - 差分同期の停止条件は、一覧が新しい順に並んでいることを前提にしている。この前提は、2026-12-13 の実測で確認できた(2.1節)。
 5. キャンセルは、ページの合間で受け付ける。中断しても、そのページまでの行は保存されている。
-6. 正常に終わったら `meta` の `last_sync_at` を更新する。戻り値は、新しく追加された `game_id` の一覧。
+6. 正常に終わったら `accounts` の `last_sync_at` を更新する。戻り値は、新しく追加された `game_id` の一覧。
 7. **読み方は2つある**(データ削除機能で追加。13章「データ削除機能で決めたこと」)。上の1〜6は差分のとき。
-   - 差分(`full=False`。画面の「最新の情報を取得」、CLI の `update` と `sync-my-games`): データを削除した範囲(`meta` の `deleted_before` より前に始まった試合)は、保存していなくても保存しない。手順4の「すでに `my_games` にある」は、「すでにあるか、削除した範囲にある」と読み替える。
+   - 差分(`full=False`。画面の「最新の情報を取得」、CLI の `update` と `sync-my-games`): データを削除した範囲(`accounts` の `deleted_before` より前に始まった試合)は、保存していなくても保存しない。手順4の「すでに自分の試合にある」は、「すでにあるか、削除した範囲にある」と読み替える。
    - 全体(`full=True`。画面の「同期」、CLI の `sync`): `list_read_version` に関係なく、最後のページまで読む。削除した範囲の試合も保存し直す。最後まで読めたら `deleted_before` を消す(途中で止まったら残す)。
 
 **`store/game_filter.py`**(自分の試合の絞り込み)
@@ -379,7 +381,8 @@ ER-encounter-search/
 **`store/db.py`**
 - 接続を開くたびに `PRAGMA journal_mode=WAL`、`PRAGMA foreign_keys=ON`、`PRAGMA busy_timeout=5000` を設定する。
 - **接続はスレッドをまたいで共有しない。** 同期のスレッドと画面のスレッドは、それぞれ自分の接続を開く。WAL モードなので、同期の書き込み中でも検索の読み取りができる。
-- `meta` テーブル(`key TEXT PRIMARY KEY, value TEXT NOT NULL`)に、`schema_version`、`list_read_version`、`detail_read_version`、`last_sync_at`、`unknown_fields`(API に後から増えたキーの名前と型)などを持つ。データを削除した後は `deleted_before`(削除した範囲。この日時より前)も持つ(スキーマは変えていない)。
+- `meta` テーブル(`key TEXT PRIMARY KEY, value TEXT NOT NULL`)に、`schema_version`、`detail_read_version`、`unknown_fields`(API に後から増えたキーの名前と型)などを持つ。アカウントごとの記録(`last_sync_at`、`list_read_version`、`deleted_before`)は、`accounts` の列に持つ。
+- 前の版の DB を開いたときは、同期のロックと控えを取ってから形を新しくする(13章「複数のアカウントを持てる DB の形」)。
 
 ### 2.4 フェーズ0: API 検証と exe 化の確認(APIキーが必要)
 
@@ -409,7 +412,7 @@ ER-encounter-search/
 | 1-5 | `my_games_sync.py` | フィクスチャで次をテストする。初回同期。差分同期(2回目は新しいページだけ読んで止まる)。**初回同期を途中で中断した後の再実行で、残りのページも取得される**。既存の行の `detail_status` が上書きされない |
 | 1-6 | CLI の `python -m er_encounter_search config --my-nickname <名前>` と `python -m er_encounter_search sync-my-games` | 実際のAPIで自分の試合一覧が保存される(ユーザーが実行して確認する) |
 
-**`my_games` テーブル**(A・B 共通)
+**`my_games` テーブル**(A・B 共通。版6で `games` と `account_games` に置き換えた。今の形は13章「複数のアカウントを持てる DB の形」)
 
 ```sql
 CREATE TABLE my_games (
@@ -456,6 +459,8 @@ CREATE INDEX idx_my_games_start ON my_games(unixepoch(start_dtm));
 
 ### 4.1 追加するテーブル
 
+版5までの形。版6で、`encounters` を `participants` と `participant_names` に置き換えた(今の形は13章「複数のアカウントを持てる DB の形」)。`character_names` は版5で `game_names` に移した。
+
 ```sql
 CREATE TABLE encounters (
   game_id        INTEGER NOT NULL REFERENCES my_games(game_id) ON DELETE CASCADE,
@@ -492,12 +497,12 @@ CREATE TABLE character_names (
    - `matching_mode` が `target_modes`(既定 2, 3)に含まれる
    - かつ、`detail_status IN ('none','pending')`、または `detail_status = 'failed' AND detail_attempts < 3`
 3. 1試合ずつ `getGame(game_id)` を呼ぶ。
-   - **自分の行**は、`nickname == my_games.my_nickname` で特定して除く。自分の行が見つからない場合は、想定外のレスポンスとして扱う(手順5)。
-   - 残りの行は、`team_number == my_team_number` なら `ally`、それ以外は `enemy` にする。
-   - bot の行も、ほかの参加者と同じように保存する。bot 関連の値(`ml_bot`、`is_ml_bot`、`bot_level`)も一緒に保存する(2.1節)。同じ試合に同じニックネームの行が複数あれば、最初の行だけを保存する。
+   - 自分を含む全員を保存する。**自分の行**は、`nickname == account_games.nickname` で特定し、その番号を `account_games.seat` に入れる。自分の行が見つからない場合は、想定外のレスポンスとして扱う(手順5)。
+   - 味方か敵かは保存しない。読むときに、`team_number` が自分と同じなら味方、それ以外は敵とする。
+   - bot の行も、ほかの参加者と同じように保存する。bot 関連の値(`ml_bot`、`is_ml_bot`、`bot_level`)も一緒に保存する(2.1節)。同じ試合に同じニックネームの行が複数あっても、すべて保存する。
    - **終了の判定**: 1位のチーム(`gameRank == 1` の行)があれば終了済みとして `complete` にする。なければ進行中なので、参加者を保存せずに `pending` にして次回に回す。
      - ただし、試合開始から24時間を過ぎても1位のチームがいない場合は、その時点の行で `complete` にする。異常終了した試合を、同期のたびに取り直し続けないための保険。
-   - 保存は、**1試合分を1トランザクションで**行う。その試合の `encounters` を DELETE してから INSERT し、`detail_status` を更新する。こうすると、同じ試合を取り直しても主キーが衝突しない。
+   - 保存は、**1試合分を1トランザクションで**行う。その試合の `participants` を DELETE してから INSERT し、`detail_status` を更新する。こうすると、同じ試合を取り直しても主キーが衝突しない。
 4. 進捗(n / 全体)を通知する。キャンセルされたら、その試合の処理が終わった時点で止める。
    - 再開したときは `detail_status` で続きから処理されるので、中断しても安全。
 5. **エラーの扱い**は、その試合だけの問題か、同期全体の問題かで分ける。
@@ -524,21 +529,25 @@ CREATE TABLE character_names (
 - 次のクエリで、ニックネーム単位の要約を作る(`:q` は正規化した入力、`:pattern` はそれをエスケープしたもの)。
 
 ```sql
-SELECT e.nickname,
-       SUM(e.relation='ally')         AS ally_count,
-       SUM(e.relation='enemy')        AS enemy_count,
-       SUM(e.nickname_norm = :q) > 0  AS is_exact,
-       MAX(unixepoch(g.start_dtm))    AS last_met_epoch,
-       g.start_dtm                    AS last_met  -- 下の注意を参照
-FROM encounters e JOIN my_games g USING (game_id)
-WHERE e.nickname_norm LIKE '%' || :pattern || '%' ESCAPE '\'
+SELECT n.nickname,
+       SUM(p.team_number IS a.team_number)        AS ally_count,
+       SUM(NOT (p.team_number IS a.team_number))  AS enemy_count,
+       SUM(n.nickname_norm = :q) > 0              AS is_exact,
+       MAX(unixepoch(g.start_dtm))                AS last_met_epoch,
+       g.start_dtm                                AS last_met  -- 下の注意を参照
+FROM account_games a
+  CROSS JOIN games g ON g.game_id = a.game_id
+  CROSS JOIN participants p ON p.game_id = a.game_id AND p.seat != a.seat
+  CROSS JOIN participant_names n ON n.game_id = p.game_id AND n.seat = p.seat
+WHERE n.nickname_norm LIKE '%' || :pattern || '%' ESCAPE '\'
   AND (:exclude_bots = 0
-       OR (COALESCE(e.ml_bot, 0) = 0 AND COALESCE(e.is_ml_bot, 0) = 0))
-GROUP BY e.nickname
-ORDER BY is_exact DESC, last_met_epoch DESC, e.nickname
+       OR (COALESCE(p.ml_bot, 0) = 0 AND COALESCE(p.is_ml_bot, 0) = 0))
+GROUP BY n.nickname
+ORDER BY is_exact DESC, last_met_epoch DESC, n.nickname
 LIMIT 200;
 ```
 
+- `CROSS JOIN` は、試合、参加者、名前の順に読ませるため。名前の表から読むと、1行ごとに試合を探すので数倍遅くなる。
 - **並び順**: 入力と完全に一致する名前(正規化後)を先頭にし、残りは最後に会った日時の新しい順にする。1文字だけ入力したときなどに、200件の上限で目的の人が漏れないようにするため。
 - **`last_met` の注意**: 集計していない列(`g.start_dtm`)が「`MAX()` が最大の行の値」になるのは、クエリの中に `MIN()` と `MAX()` が合わせて1つだけのときに限られる(SQLite の仕様)。2つ以上あると、どの行の値になるか決まらない。そのため `is_exact` は `MAX()` ではなく `SUM()` で数える。
 - `:exclude_bots` には、設定の `exclude_bots` を 1 か 0 で渡す。要約の行を選んだときの試合の一覧にも、同じ条件を付ける。
@@ -616,9 +625,10 @@ LIMIT 200;
 **データの削除(A6 任意。`core/data_deletion.py`、`gui/settings_deletion.py`)**
 - 設定のウィンドウの「データの削除」の欄で行う。範囲は「N 日より前の試合」(初期値 365)か「すべての試合」。範囲を変えると、対象の件数(試合と参加者の延べ人数)をその場で数え直す。日数が不正か、対象が0件なら [削除...] を押せない。
 - [削除...] を押すと、件数と「元に戻せません」、90日より前の試合が何件あるか(同期しても戻らない分)、「最新の情報を取得」では取り直さないことを示して確認する。既定のボタンは [いいえ]。
-- 消すのは `my_games` の行。参加者(`encounters`)は外部キーの `ON DELETE CASCADE` で一緒に消える。キャラクター名、最終同期、設定は残す。
+- 消すのは `games` の行。自分から見た試合、自分の成績、参加者とその名前は、外部キーの `ON DELETE CASCADE` で一緒に消える。キャラクター名、最終同期、設定は残す。
+- 形を新しくする前の DB の控え(`encounters.db.backup`)があれば、一緒に消す。消したはずの名前がディスクに残らないようにするため。対象が0件なら、控えも残す。
 - 消した後で `VACUUM` と `PRAGMA wal_checkpoint(TRUNCATE)` を行う。SQLite は行を消してもファイルの中に元のデータが残るため。テストで、消したニックネームが DB のファイル(`-wal` を含む)に残っていないことを確かめている。
-- 削除した範囲(この日時より前)を `meta` の `deleted_before` に記録する。何度消しても、いちばん新しい日時を残す(範囲はいつも「ある日時より前」なので、日時1つで足りる)。
+- 削除した範囲(この日時より前)を `accounts` の `deleted_before` に記録する。何度消しても、いちばん新しい日時を残す(範囲はいつも「ある日時より前」なので、日時1つで足りる)。
 - 削除は画面のスレッドで行う(実測: 架空の1万試合・参加者23万行の DB で、詰め直しを含めて約0.6秒。4,000試合で約0.1秒)。設定のウィンドウは開いたままにし、結果をその欄に出す。元の画面の検索結果も、すぐに表示し直す。
 - CLI: `python -m er_encounter_search delete-data --older-than-days N` または `--all`。`--yes` がなければ、対象を数えて確認の文を出すだけ。DB がなければ作らない。
 
@@ -1264,6 +1274,34 @@ LIMIT 200;
 - 直したこと: 設定のウィンドウを閉じると、すぐに消えるようにした。前は、閉じた後も中身が残り、後で同期のスレッドで片付けられることがあった。テストで、同期が止まって時間切れになる形で見つかった(分割の途中で起きやすくなったため)。実際に使っていて起きたという報告はない。
 - 確認(Claude Code): 前からあるテストを書き換えずに、すべて通した(足したテストは2件)。同期の文は、件数などを変えた組み合わせで、変更前とすべて同じだった。設定と試合の履歴の画面は、偽のデータで、変更前と画素単位で同じだった。
 - 確認(ユーザー、2026-12-26): 実データを使って確かめた。問題は見つからなかった。
+
+**複数のアカウントを持てる DB の形(2026-12-26。PLAN_REFACTORING.md の R5-1)**
+- 目的: 1つの DB に、自分の複数のアカウントを持てるようにする。この段階では、今のデータを1つのアカウントとして移すだけで、見え方は変えない。使い分けは R5-2 で作る。
+- 今の形(版6。定義は `store/account_migration.py`):
+
+| 表 | 中身 | 主キー |
+| --- | --- | --- |
+| `accounts` | 自分のアカウント。今の名前と、`last_sync_at`、`list_read_version`、`deleted_before` | `account_id` |
+| `games` | 試合そのもの。開始日時、モード、シーズン、参加者の取得の状態 | `game_id` |
+| `account_games` | そのアカウントから見た試合。当時の名前、チーム、順位、キャラ、`seat`(参加者の中の自分の番号) | `account_id, game_id` |
+| `account_game_stats` | 自分の成績(JSON) | `account_id, game_id` |
+| `participants` | 参加者の全員(自分を含む)。チーム、キャラ、順位、bot の印など。名前は持たない | `game_id, seat` |
+| `participant_names` | 参加者の名前。他人の名前は、この表だけに置く | `game_id, seat` |
+
+- DB には、いつも1つ以上のアカウントがある。新しい DB にも、名前のない1つを作る。名前は、同期のときに設定の名前にする。
+- `seat` は、名前がなくても自分の行を見分けるため。運営の返事が「名前の保存は不可」でも、味方と敵を分けられる。
+- 移行の手順(`store/db.py`):
+  1. 同期のロックを取る。別の画面が使っていれば、10秒まで待つ。取れなければ、形を変えずに止まる。
+  2. `encounters.db.backup` に控えを作り、`quick_check` で確かめる。作れなければ、形を変えない。
+  3. 1つのトランザクションの中で、新しい表に写す。試合、自分の成績、参加者(味方か敵かを含む)の全部の行が前と同じかを比べ、同じときだけ前の表を消す。違えば、全部を元に戻してエラーにする。
+  4. 確定した後で、詰め直す(`VACUUM`)。詰め直しに失敗しても、そのまま使える。
+- 新しい表には、前と違う名前を付けた。前の表を作り直すと、外部キーで成績と参加者が消えるため。違う名前なら、外部キーを切らずに済む。
+- 控えは、「データの削除」をするまで残す(ユーザーの決定)。その間は、DB の約2倍の容量を使う。保存先を変えると、控えも一緒に移る。
+- 前の版に戻すとき: アプリをすべて閉じ、`encounters.db` を別の場所に移してから、控えの名前を `encounters.db` に変える。控えを取った後に同期した分は入っていない。
+- 移す前に試すとき: `scripts/check_upgrade.py`。DB の写しで移行し、件数と時間だけを出す。元の DB は変えない。
+- 変わったこと: 同じ試合に同じ名前の行が複数あれば、すべて残す(前は最初の1行だけ)。実データでは起きていない。
+- 確認(Claude Code): 版1〜5のそれぞれから移行できること、途中で失敗すると元のままであること、2つの画面が同時に開いても両方開けることをテストした。偽のデータ(1万試合)で、検索と集計の90通りの結果が、変更前とすべて同じだった。1文字での検索は約190ミリ秒から約320ミリ秒に、敵のキャラの集計は約480ミリ秒から約430ミリ秒になった。
+- 確認(ユーザー、2026-12-27): 実データを使って確かめた。問題は見つからなかった。
 
 **Claude Code のアクセス範囲の変更(2026-12-13)**
 - Claude Code が読み書きできない範囲を、`data/private/` 全体から、APIキーのファイル `data/private/my_x_api_key.txt` だけに狭めた。`data/` 配下のそれ以外は読み書きしてよい(外部には出さない)。

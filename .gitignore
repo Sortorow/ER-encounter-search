@@ -8,6 +8,8 @@ samples/
 *.db-wal
 *.db-shm
 *.db.sync.lock
+*.db.backup
+*.db.backup.making*
 # ソースから動かして、保存先を「exe と同じ場所」にしたとき(リポジトリのルート)の設定ファイルとログ
 /config.json
 /config.json.broken

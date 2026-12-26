@@ -5,7 +5,7 @@ from er_encounter_search.api.client import TransportResponse
 from er_encounter_search.api.errors import ApiAuthError, ApiResponseError
 from er_encounter_search.api.own_stats import OWN_STATS_KEYS
 from er_encounter_search.core.my_games_sync import MyNicknameNotFoundError, syncMyGames
-from er_encounter_search.store import db, game_repo, meta_repo
+from er_encounter_search.store import account_repo, db, game_repo, meta_repo
 from er_encounter_search.store.game_filter import GameFilter
 from fakes import (
     FAKE_EXCLUDED_FIELDS,
@@ -34,11 +34,11 @@ def conn():
 def readToEnd(conn) -> bool:
     """今の読み方の版で、一覧を最後まで読み終えた記録があるか。"""
     version = f"{models.PARSER_VERSION}.{own_stats.OWN_STATS_KEYS_VERSION}"
-    return meta_repo.getMeta(conn, meta_repo.META_LIST_READ_VERSION) == version
+    return account_repo.loadAccount(conn).list_read_version == version
 
 
 def storedIds(conn) -> set[int]:
-    return {row["game_id"] for row in conn.execute("SELECT game_id FROM my_games")}
+    return {row["game_id"] for row in conn.execute("SELECT game_id FROM games")}
 
 
 def testInitialSyncReadsAllPages(conn):
@@ -50,7 +50,7 @@ def testInitialSyncReadsAllPages(conn):
     assert result.backfill_done and not result.cancelled
     assert storedIds(conn) == set(range(1000000, 1000025))
     assert readToEnd(conn)
-    assert meta_repo.getMeta(conn, meta_repo.META_LAST_SYNC_AT) == "T1"
+    assert account_repo.loadAccount(conn).last_sync_at == "T1"
     assert server.countRequests("/v1/user/nickname") == 1
     assert server.countRequests("/v1/user/games/uid/") == 3
 
@@ -79,7 +79,7 @@ def testRerunAfterInterruptedInitialSyncFetchesRemainingPages(conn):
     assert first.pages_read == 1
     assert len(storedIds(conn)) == 10
     assert not readToEnd(conn)
-    assert meta_repo.getMeta(conn, meta_repo.META_LAST_SYNC_AT) is None
+    assert account_repo.loadAccount(conn).last_sync_at is None
 
     # 新しい試合がなくても(1ページ目が全部既存でも)、初回が終わっていなければ最後まで読む
     second = syncMyGames(makeClient(server), conn, MY_NICKNAME)
@@ -92,12 +92,12 @@ def testRerunAfterInterruptedInitialSyncFetchesRemainingPages(conn):
 def testExistingDetailStatusIsNotOverwritten(conn):
     server = FakeErServer({MY_NICKNAME: makeGames(1000000, 5)})
     syncMyGames(makeClient(server), conn, MY_NICKNAME)
-    conn.execute("UPDATE my_games SET detail_status = 'complete', detail_attempts = 2")
+    conn.execute("UPDATE games SET detail_status = 'complete', detail_attempts = 2")
 
     syncMyGames(makeClient(server), conn, MY_NICKNAME)
     statuses = {
         (row["detail_status"], row["detail_attempts"])
-        for row in conn.execute("SELECT detail_status, detail_attempts FROM my_games")
+        for row in conn.execute("SELECT detail_status, detail_attempts FROM games")
     }
     assert statuses == {("complete", 2)}
 
@@ -106,12 +106,14 @@ def testStoresNicknameTeamAndOffsetDatetime(conn):
     game = makeGameRow(1000000, nickname=MY_NICKNAME, teamNumber=7, gameRank=3)
     server = FakeErServer({MY_NICKNAME: [game]})
     syncMyGames(makeClient(server), conn, MY_NICKNAME)
-    row = conn.execute("SELECT * FROM my_games").fetchone()
-    assert row["my_nickname"] == MY_NICKNAME
-    assert row["my_team_number"] == 7
-    assert row["my_game_rank"] == 3
+    row = conn.execute("SELECT * FROM games JOIN account_games USING (game_id)").fetchone()
+    assert row["nickname"] == MY_NICKNAME
+    assert row["team_number"] == 7
+    assert row["game_rank"] == 3
     assert row["start_dtm"].endswith("+09:00")
     assert row["detail_status"] == "none"
+    # アカウントの名前は、設定の今の名前になる
+    assert account_repo.loadAccount(conn).nickname == MY_NICKNAME
 
 
 def testNicknameNotFound(conn):
@@ -119,7 +121,7 @@ def testNicknameNotFound(conn):
     with pytest.raises(MyNicknameNotFoundError):
         syncMyGames(makeClient(server), conn, "SomeoneElse")
     assert storedIds(conn) == set()
-    assert meta_repo.getMeta(conn, meta_repo.META_LAST_SYNC_AT) is None
+    assert account_repo.loadAccount(conn).last_sync_at is None
 
 
 def testApiErrorMidwayKeepsSavedPages(conn):
@@ -153,7 +155,7 @@ def deleteOldGames(conn) -> None:
     """データの削除(core/data_deletion.py)の後と同じ状態にする。"""
     with db.transaction(conn):
         game_repo.deleteMyGames(conn, GameFilter(until=DELETED_BEFORE))
-        meta_repo.setMeta(conn, meta_repo.META_DELETED_BEFORE, DELETED_BEFORE)
+        account_repo.setAccountValue(conn, "deleted_before", DELETED_BEFORE)
 
 
 @pytest.fixture
@@ -180,8 +182,8 @@ def testUpdateDoesNotRefetchDeletedGames(conn, synced_then_deleted):
     assert result.restored_count == 0
     assert storedIds(conn) == set(range(1000010, 1000028))
     # 削除した範囲の記録は残す(次の差分でも取り直さない)
-    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == DELETED_BEFORE
-    assert meta_repo.getMeta(conn, meta_repo.META_LAST_SYNC_AT) == "T2"
+    assert account_repo.loadAccount(conn).deleted_before == DELETED_BEFORE
+    assert account_repo.loadAccount(conn).last_sync_at == "T2"
 
 
 def testUpdateStopsAtPageOfOnlyDeletedGames(conn):
@@ -190,7 +192,7 @@ def testUpdateStopsAtPageOfOnlyDeletedGames(conn):
     # すべて削除した(今より前を削除した範囲にした)ことにする
     with db.transaction(conn):
         game_repo.deleteMyGames(conn, GameFilter())
-        meta_repo.setMeta(conn, meta_repo.META_DELETED_BEFORE, "2026-12-15T12:00:00+09:00")
+        account_repo.setAccountValue(conn, "deleted_before", "2026-12-15T12:00:00+09:00")
     server.requests.clear()
 
     result = syncMyGames(makeClient(server), conn, MY_NICKNAME)
@@ -230,11 +232,11 @@ def testFullSyncRestoresDeletedGamesAndForgetsTheRange(conn, synced_then_deleted
     assert storedIds(conn) == set(range(1000000, 1000028))
     # 取り直した試合は、試合詳細もこれから取り直す
     restored = conn.execute(
-        "SELECT DISTINCT detail_status FROM my_games WHERE game_id < 1000010"
+        "SELECT DISTINCT detail_status FROM games WHERE game_id < 1000010"
     ).fetchall()
     assert [row["detail_status"] for row in restored] == [game_repo.DETAIL_NONE]
     # 最後まで読めたので、削除した範囲の記録は消す
-    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) is None
+    assert account_repo.loadAccount(conn).deleted_before is None
 
 
 def testFullSyncWithNothingNewStillReadsAllPages(conn):
@@ -246,7 +248,7 @@ def testFullSyncWithNothingNewStillReadsAllPages(conn):
     assert result.new_game_ids == []
     assert result.pages_read == 3
     assert server.countRequests("/v1/user/games/uid/") == 3
-    assert meta_repo.getMeta(conn, meta_repo.META_LAST_SYNC_AT) == "T3"
+    assert account_repo.loadAccount(conn).last_sync_at == "T3"
 
 
 def testCancelledFullSyncKeepsTheDeletedRange(conn, synced_then_deleted):
@@ -257,11 +259,11 @@ def testCancelledFullSyncKeepsTheDeletedRange(conn, synced_then_deleted):
     assert result.cancelled
     assert result.pages_read == 1
     # 最後まで読んでいないので、記録は残す(残りは、次の同期で取り直す)
-    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == DELETED_BEFORE
+    assert account_repo.loadAccount(conn).deleted_before == DELETED_BEFORE
 
     rest = syncMyGames(makeClient(server), conn, MY_NICKNAME, full=True)
     assert rest.restored_count == 10
-    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) is None
+    assert account_repo.loadAccount(conn).deleted_before is None
 
 
 # ---- 自分の成績(PLAN_STATS.md 4.2節、4.3節)。成績の値はすべて偽の値 ----
@@ -272,14 +274,14 @@ def makeGamesWithStats(first_id: int, count: int) -> list[dict]:
 
 
 def statsIds(conn) -> set[int]:
-    return {row["game_id"] for row in conn.execute("SELECT game_id FROM my_game_stats")}
+    return {row["game_id"] for row in conn.execute("SELECT game_id FROM account_game_stats")}
 
 
 def forgetStats(conn) -> None:
     """成績を保存する前の版で同期した DB(バージョン3から上げた DB)と同じ状態にする。"""
     with db.transaction(conn):
-        conn.execute("DELETE FROM my_game_stats")
-        meta_repo.deleteMeta(conn, meta_repo.META_LIST_READ_VERSION)
+        conn.execute("DELETE FROM account_game_stats")
+        account_repo.setAccountValue(conn, "list_read_version", None)
 
 
 def testNewGamesAreSavedWithOwnStats(conn):
@@ -444,7 +446,7 @@ def testListWithoutAnyReadableRowIsAnError(conn, count, pages):
     # 全部のページを読む前に止める。終わったことにはしない
     assert server.countRequests("/v1/user/games/uid/") == pages
     assert not readToEnd(conn)
-    assert meta_repo.getMeta(conn, meta_repo.META_LAST_SYNC_AT) is None
+    assert account_repo.loadAccount(conn).last_sync_at is None
 
 
 def testNewStatsKeysAreFilledIntoSavedGames(conn, monkeypatch):
@@ -484,18 +486,3 @@ def testUnknownFieldNamesAreRecordedWithoutValues(conn):
     dump = "\n".join(conn.iterdump())
     assert "SecretPlayerName" not in dump
     assert "ある人の名前" not in dump
-
-
-def testOldMarkersAreReplacedByTheVersion(conn):
-    server = FakeErServer({MY_NICKNAME: makeGamesWithStats(1000000, 25)})
-    syncMyGames(makeClient(server), conn, MY_NICKNAME)
-    # この版より前のアプリで同期した DB と同じ状態にする
-    with db.transaction(conn):
-        meta_repo.deleteMeta(conn, meta_repo.META_LIST_READ_VERSION)
-        for key in meta_repo.LEGACY_LIST_READ_KEYS:
-            meta_repo.setMeta(conn, key, "1")
-
-    result = syncMyGames(makeClient(server), conn, MY_NICKNAME)
-    assert (result.pages_read, result.new_game_ids, result.stats_filled) == (3, [], 0)
-    assert readToEnd(conn)
-    assert [meta_repo.getMeta(conn, key) for key in meta_repo.LEGACY_LIST_READ_KEYS] == [None, None]

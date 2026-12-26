@@ -13,6 +13,7 @@ from fakes import (
     jsonResponse,
     makeClient,
 )
+from game_data import addGame
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "spike_tactical.py"
 DOWNLOAD_URL = "https://cdn.example.invalid/l10n/Japanese.txt?sig=secret-token"
@@ -73,18 +74,8 @@ def makeOwnDb(path: Path) -> None:
     conn = openDb(path)
     games = [(1, 2, 80, 2), (2, 2, 80, 2), (3, 3, 80, 1), (4, 2, 30, 2)]
     for game_id, mode, group, level in games:
-        conn.execute(
-            "INSERT INTO my_games(game_id, start_dtm, matching_mode, my_nickname, my_team_number,"
-            " fetched_at) VALUES (?, '2026-12-01T00:00:00+09:00', ?, 'MyPlayer', 1, '2026-12-01')",
-            (game_id, mode),
-        )
         stats = {"tacticalSkillGroup": group, "tacticalSkillLevel": level, "playerKill": 3}
-        conn.execute(
-            "INSERT INTO my_game_stats(game_id, stats_json, keys_version, fetched_at)"
-            " VALUES (?, ?, 1, '2026-12-01T00:00:00+09:00')",
-            (game_id, json.dumps(stats)),
-        )
-    conn.commit()
+        addGame(conn, game_id, mode=mode, own_stats=stats)
     conn.close()
 
 

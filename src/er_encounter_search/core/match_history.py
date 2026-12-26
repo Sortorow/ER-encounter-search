@@ -1,7 +1,7 @@
 """試合の履歴の、参加者の状態と並べ方。docs/PLAN_STATS.md 3.1節。
 
 - 試合の一覧は、store/game_repo.py の listMyGames(絞り込みは GameFilter)。
-- 参加者は、自分と encounters の行を合わせ、順位の順に並べる。
+- 参加者は、自分とほかの参加者を合わせ、順位の順に並べる。
   同じチームは同じ順位なので、チームがまとまって並ぶ。チームの番号は並べ替えにだけ使う。
 - bot は除かない(試合の全体を見る画面のため)。行に bot の印を付ける。
 """
@@ -55,7 +55,7 @@ def _sortKey(participant: Participant) -> tuple[bool, int, int, int, str]:
 def listParticipants(conn: sqlite3.Connection, game_id: int) -> list[Participant]:
     """その試合の参加者全員(自分を含む)を、順位の順に返す。
 
-    参加者を取得していない試合(encounters に行がない試合)では、自分の行だけになる。
+    参加者を取得していない試合では、自分の行だけになる。
     試合がなければ空のリスト。
     """
     return sorted(participant_repo.loadParticipants(conn, game_id), key=_sortKey)

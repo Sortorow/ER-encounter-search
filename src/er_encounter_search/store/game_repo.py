@@ -1,4 +1,8 @@
-"""自分の試合(my_games)と、自分の成績(my_game_stats)の読み書き。"""
+"""自分の試合(games と account_games)と、自分の成績(account_game_stats)の読み書き。
+
+games は試合そのもの、account_games はそのアカウントから見た試合(名前、チーム、順位、キャラ)。
+どちらの表も使う問い合わせでは、games を g、account_games を a とする(GameFilter の条件も同じ)。
+"""
 
 import json
 import sqlite3
@@ -8,6 +12,7 @@ from typing import Any
 
 from er_encounter_search.api import own_stats
 from er_encounter_search.api.models import UserGameRow
+from er_encounter_search.store.account_repo import FIRST_ACCOUNT_ID
 from er_encounter_search.store.db import toJson
 from er_encounter_search.store.game_filter import GameFilter, whereClause
 from er_encounter_search.store.name_repo import joinCharacterName
@@ -23,12 +28,10 @@ DETAIL_ATTEMPTS_PARTIAL = -1
 
 @dataclass(frozen=True)
 class DetailTarget:
-    """試合詳細を取得する対象の試合(my_games の1行のうち、必要な列)。"""
+    """試合詳細を取得する対象の試合(games の1行のうち、必要な列)。"""
 
     game_id: int
     start_dtm: str
-    my_nickname: str
-    my_team_number: int
     # 取得済みだが、参加者の一部を読めなかったので取り直す試合か
     is_partial: bool = False
 
@@ -115,6 +118,13 @@ _RP_KEYS = {
 }
 
 
+# 自分の試合の問い合わせのもとになる表
+_MY_GAMES = "games g JOIN account_games a ON a.game_id = g.game_id"
+_JOIN_STATS = (
+    "LEFT JOIN account_game_stats s ON s.account_id = a.account_id AND s.game_id = a.game_id"
+)
+
+
 # ---- 一覧と集計のもと ----
 
 
@@ -140,9 +150,9 @@ def _selectGames(
     rows = conn.execute(
         f"""
         SELECT {_LIST_COLUMNS}, {"s.stats_json" if with_stats else "NULL"} AS stats_json
-        FROM my_games g
-          {joinCharacterName("g.my_character_num")}
-          {"LEFT JOIN my_game_stats s ON s.game_id = g.game_id" if with_stats else ""}
+        FROM {_MY_GAMES}
+          {joinCharacterName("a.character_num")}
+          {_JOIN_STATS if with_stats else ""}
         {whereClause(conditions)}
         ORDER BY unixepoch(g.start_dtm) DESC, g.game_id DESC
         """,
@@ -157,16 +167,18 @@ def _selectGames(
     )
 
 
-def findMyGame(conn: sqlite3.Connection, game_id: int) -> GameListItem | None:
-    """その試合が my_games にあれば返す(検索のタブから移るときに使う)。"""
+def findMyGame(
+    conn: sqlite3.Connection, game_id: int, account_id: int = FIRST_ACCOUNT_ID
+) -> GameListItem | None:
+    """その試合が自分の試合にあれば返す(検索のタブから移るときに使う)。"""
     row = conn.execute(
         f"""
         SELECT {_LIST_COLUMNS}
-        FROM my_games g
-          {joinCharacterName("g.my_character_num")}
-        WHERE g.game_id = ?
+        FROM {_MY_GAMES}
+          {joinCharacterName("a.character_num")}
+        WHERE a.account_id = ? AND a.game_id = ?
         """,
-        (game_id,),
+        (account_id, game_id),
     ).fetchone()
     return None if row is None else _toGameListItem(row)
 
@@ -176,12 +188,12 @@ def listMyCharacters(conn: sqlite3.Connection, game_filter: GameFilter) -> list[
     conditions, params = game_filter.toSql()
     rows = conn.execute(
         f"""
-        SELECT g.my_character_num AS character_num, cn.name AS name, COUNT(*) AS games
-        FROM my_games g
-          {joinCharacterName("g.my_character_num")}
-        {whereClause([*conditions, "g.my_character_num IS NOT NULL"])}
-        GROUP BY g.my_character_num
-        ORDER BY games DESC, g.my_character_num
+        SELECT a.character_num AS character_num, cn.name AS name, COUNT(*) AS games
+        FROM {_MY_GAMES}
+          {joinCharacterName("a.character_num")}
+        {whereClause([*conditions, "a.character_num IS NOT NULL"])}
+        GROUP BY a.character_num
+        ORDER BY games DESC, a.character_num
         """,
         params,
     ).fetchall()
@@ -201,7 +213,7 @@ def listRankedGames(
     require_participants: 参加者を取得済みの試合だけにするか。
     """
     conditions, params = game_filter.toSql()
-    conditions.append("g.my_game_rank IS NOT NULL")
+    conditions.append("a.game_rank IS NOT NULL")
     if require_participants:
         conditions.append(f"g.detail_status = '{DETAIL_COMPLETE}'")
     extracted = "".join(
@@ -210,12 +222,13 @@ def listRankedGames(
     )
     rows = conn.execute(
         f"""
-        SELECT g.game_id, g.start_dtm, g.my_character_num, g.my_game_rank,
+        SELECT g.game_id, g.start_dtm, a.character_num AS my_character_num,
+               a.game_rank AS my_game_rank,
                s.game_id IS NOT NULL AS has_stats,
                {_statValue("preMade", ("integer",))} AS pre_made
                {extracted}
-        FROM my_games g
-          LEFT JOIN my_game_stats s ON s.game_id = g.game_id
+        FROM {_MY_GAMES}
+          {_JOIN_STATS}
         {whereClause(conditions)}
         """,
         params,
@@ -241,11 +254,11 @@ def listRpGames(conn: sqlite3.Connection, game_filter: GameFilter) -> list[RpGam
     values = "".join(f", {_statValue(key, ('integer',))} AS {n}" for n, key in _RP_KEYS.items())
     rows = conn.execute(
         f"""
-        SELECT g.game_id, g.start_dtm, g.my_character_num, cn.name AS my_character_name,
-               g.my_game_rank{values}
-        FROM my_games g
-          LEFT JOIN my_game_stats s ON s.game_id = g.game_id
-          {joinCharacterName("g.my_character_num")}
+        SELECT g.game_id, g.start_dtm, a.character_num AS my_character_num,
+               cn.name AS my_character_name, a.game_rank AS my_game_rank{values}
+        FROM {_MY_GAMES}
+          {_JOIN_STATS}
+          {joinCharacterName("a.character_num")}
         {whereClause(conditions)}
         ORDER BY unixepoch(g.start_dtm), g.game_id
         """,
@@ -265,7 +278,8 @@ def listStatValues(
     rows = conn.execute(
         f"""
         SELECT g.game_id, g.detail_status, s.stats_json -> '$.{key}' AS value_json
-        FROM my_games g JOIN my_game_stats s ON s.game_id = g.game_id
+        FROM {_MY_GAMES}
+          JOIN account_game_stats s ON s.account_id = a.account_id AND s.game_id = a.game_id
         {whereClause(conditions)}
         """,
         params,
@@ -304,8 +318,8 @@ def _loadStatsJson(text: str) -> dict[str, Any]:
 
 
 _LIST_COLUMNS = """
-    g.game_id, g.start_dtm, g.matching_mode, g.my_character_num, cn.name AS my_character_name,
-    g.my_game_rank, g.detail_status, g.detail_attempts
+    g.game_id, g.start_dtm, g.matching_mode, a.character_num AS my_character_num,
+    cn.name AS my_character_name, a.game_rank AS my_game_rank, g.detail_status, g.detail_attempts
 """
 
 
@@ -326,7 +340,7 @@ def _toGameListItem(row: sqlite3.Row) -> GameListItem:
 
 
 def countMyGames(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT COUNT(*) AS n FROM my_games").fetchone()["n"]
+    return conn.execute("SELECT COUNT(*) AS n FROM games").fetchone()["n"]
 
 
 def summarizeGames(
@@ -339,15 +353,16 @@ def summarizeGames(
         f"""
         SELECT COUNT(*) AS games,
                COALESCE(SUM(unixepoch(g.start_dtm) < unixepoch(:older_than)), 0) AS older
-        FROM my_games g
+        FROM {_MY_GAMES}
         {where}
         """,
         params | {"older_than": older_than},
     ).fetchone()
     encounters = conn.execute(
         f"""
-        SELECT COUNT(*) AS rows, COUNT(DISTINCT e.nickname) AS players
-        FROM encounters e JOIN my_games g ON g.game_id = e.game_id
+        SELECT COUNT(*) AS rows, COUNT(DISTINCT n.nickname) AS players
+        FROM {_MY_GAMES}
+          JOIN participant_names n ON n.game_id = a.game_id AND n.seat != a.seat
         {where}
         """,
         params,
@@ -363,30 +378,37 @@ def summarizeGames(
 def deleteMyGames(conn: sqlite3.Connection, game_filter: GameFilter) -> int:
     """条件に合う試合を消し、消した数を返す。
 
-    参加者(encounters)と自分の成績(my_game_stats)は、外部キーの ON DELETE CASCADE で一緒に消える。
+    アカウントから見た試合、自分の成績、参加者は、外部キーの ON DELETE CASCADE で一緒に消える。
     トランザクションは呼び出し側で張る。
     """
     conditions, params = game_filter.toSql()
-    return conn.execute(f"DELETE FROM my_games AS g {whereClause(conditions)}", params).rowcount
+    targets = f"SELECT g.game_id FROM {_MY_GAMES} {whereClause(conditions)}"
+    return conn.execute(f"DELETE FROM games WHERE game_id IN ({targets})", params).rowcount
 
 
 # ---- 試合の保存 ----
 
 
-def findExistingGameIds(conn: sqlite3.Connection, game_ids: Iterable[int]) -> set[int]:
-    """指定した game_id のうち、すでに my_games にあるものを返す。"""
+def findExistingGameIds(
+    conn: sqlite3.Connection, game_ids: Iterable[int], account_id: int = FIRST_ACCOUNT_ID
+) -> set[int]:
+    """指定した game_id のうち、すでに自分の試合にあるものを返す。"""
     ids = list(set(game_ids))
     if not ids:
         return set()
     placeholders = ",".join("?" for _ in ids)
     rows = conn.execute(
-        f"SELECT game_id FROM my_games WHERE game_id IN ({placeholders})", ids
+        f"SELECT game_id FROM account_games WHERE account_id = ? AND game_id IN ({placeholders})",
+        (account_id, *ids),
     ).fetchall()
     return {row["game_id"] for row in rows}
 
 
 def insertMyGames(
-    conn: sqlite3.Connection, rows: Iterable[UserGameRow], fetched_at: str
+    conn: sqlite3.Connection,
+    rows: Iterable[UserGameRow],
+    fetched_at: str,
+    account_id: int = FIRST_ACCOUNT_ID,
 ) -> list[int]:
     """自分の試合の行を保存し、新しく追加した game_id を返す。
 
@@ -394,12 +416,11 @@ def insertMyGames(
     """
     inserted: list[int] = []
     for row in rows:
-        cursor = conn.execute(
+        conn.execute(
             """
-            INSERT INTO my_games(
-              game_id, start_dtm, matching_mode, matching_team_mode, season_id,
-              my_nickname, my_team_number, my_game_rank, my_character_num, fetched_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO games(
+              game_id, start_dtm, matching_mode, matching_team_mode, season_id, fetched_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(game_id) DO NOTHING
             """,
             (
@@ -408,11 +429,23 @@ def insertMyGames(
                 row.matching_mode,
                 row.matching_team_mode,
                 row.season_id,
+                fetched_at,
+            ),
+        )
+        cursor = conn.execute(
+            """
+            INSERT INTO account_games(
+              account_id, game_id, nickname, team_number, game_rank, character_num
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(account_id, game_id) DO NOTHING
+            """,
+            (
+                account_id,
+                row.game_id,
                 row.nickname,
                 row.team_number,
                 row.game_rank,
                 row.character_num,
-                fetched_at,
             ),
         )
         if cursor.rowcount == 1:
@@ -423,26 +456,33 @@ def insertMyGames(
 # ---- 自分の成績の保存 ----
 
 
-def findGameIdsWithCurrentStats(conn: sqlite3.Connection, game_ids: Iterable[int]) -> set[int]:
+def findGameIdsWithCurrentStats(
+    conn: sqlite3.Connection, game_ids: Iterable[int], account_id: int = FIRST_ACCOUNT_ID
+) -> set[int]:
     """指定した game_id のうち、成績を今の許可リストの版で保存済みのものを返す。"""
     ids = list(set(game_ids))
     if not ids:
         return set()
     placeholders = ",".join("?" for _ in ids)
     rows = conn.execute(
-        "SELECT game_id FROM my_game_stats "
-        f"WHERE game_id IN ({placeholders}) AND keys_version >= ?",
-        (*ids, own_stats.OWN_STATS_KEYS_VERSION),
+        "SELECT game_id FROM account_game_stats "
+        f"WHERE account_id = ? AND game_id IN ({placeholders}) AND keys_version >= ?",
+        (account_id, *ids, own_stats.OWN_STATS_KEYS_VERSION),
     ).fetchall()
     return {row["game_id"] for row in rows}
 
 
-def saveMyGameStats(conn: sqlite3.Connection, rows: Iterable[UserGameRow], fetched_at: str) -> int:
+def saveMyGameStats(
+    conn: sqlite3.Connection,
+    rows: Iterable[UserGameRow],
+    fetched_at: str,
+    account_id: int = FIRST_ACCOUNT_ID,
+) -> int:
     """試合の行の成績(own_stats)を保存し、保存した数を返す。
 
     成績を取り出していない行(own_stats が None)と、今の許可リストの版で保存済みの試合は飛ばす。
     古い版で保存した試合は、新しい値を合わせる(今の応答にないキーも、前の値を残す)。
-    試合が my_games にないと、外部キーの制約で失敗する。
+    試合が自分の試合にないと、外部キーの制約で失敗する。
     """
     version = own_stats.OWN_STATS_KEYS_VERSION
     saved = 0
@@ -450,7 +490,9 @@ def saveMyGameStats(conn: sqlite3.Connection, rows: Iterable[UserGameRow], fetch
         if row.own_stats is None:
             continue
         existing = conn.execute(
-            "SELECT stats_json, keys_version FROM my_game_stats WHERE game_id = ?", (row.game_id,)
+            "SELECT stats_json, keys_version FROM account_game_stats "
+            "WHERE account_id = ? AND game_id = ?",
+            (account_id, row.game_id),
         ).fetchone()
         stats = row.own_stats
         if existing is not None:
@@ -459,29 +501,33 @@ def saveMyGameStats(conn: sqlite3.Connection, rows: Iterable[UserGameRow], fetch
             stats = {**json.loads(existing["stats_json"]), **stats}
         conn.execute(
             """
-            INSERT INTO my_game_stats(game_id, stats_json, keys_version, fetched_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(game_id) DO UPDATE SET
+            INSERT INTO account_game_stats(
+              account_id, game_id, stats_json, keys_version, fetched_at
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(account_id, game_id) DO UPDATE SET
               stats_json = excluded.stats_json,
               keys_version = excluded.keys_version,
               fetched_at = excluded.fetched_at
             """,
-            (row.game_id, toJson(stats), version, fetched_at),
+            (account_id, row.game_id, toJson(stats), version, fetched_at),
         )
         saved += 1
     return saved
 
 
-def loadMyGameStats(conn: sqlite3.Connection, game_id: int) -> dict[str, Any] | None:
+def loadMyGameStats(
+    conn: sqlite3.Connection, game_id: int, account_id: int = FIRST_ACCOUNT_ID
+) -> dict[str, Any] | None:
     """保存した成績を返す。保存していなければ None。"""
     row = conn.execute(
-        "SELECT stats_json FROM my_game_stats WHERE game_id = ?", (game_id,)
+        "SELECT stats_json FROM account_game_stats WHERE account_id = ? AND game_id = ?",
+        (account_id, game_id),
     ).fetchone()
     return json.loads(row["stats_json"]) if row is not None else None
 
 
 def countMyGameStats(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT COUNT(*) AS n FROM my_game_stats").fetchone()["n"]
+    return conn.execute("SELECT COUNT(*) AS n FROM account_game_stats").fetchone()["n"]
 
 
 # ---- 試合詳細の取得の状態 ----
@@ -506,9 +552,8 @@ def selectDetailTargets(
     placeholders = ",".join("?" for _ in modes)
     rows = conn.execute(
         f"""
-        SELECT game_id, start_dtm, my_nickname, my_team_number,
-               detail_status = ? AS is_partial
-        FROM my_games
+        SELECT game_id, start_dtm, detail_status = ? AS is_partial
+        FROM games
         WHERE matching_mode IN ({placeholders})
           AND (detail_status IN (?, ?)
                OR (detail_status = ? AND detail_attempts < ?)
@@ -527,27 +572,24 @@ def selectDetailTargets(
             DETAIL_ATTEMPTS_PARTIAL,
         ),
     ).fetchall()
-    return [
-        DetailTarget(
-            row["game_id"],
-            row["start_dtm"],
-            row["my_nickname"],
-            row["my_team_number"],
-            bool(row["is_partial"]),
-        )
-        for row in rows
-    ]
+    return [DetailTarget(row["game_id"], row["start_dtm"], bool(row["is_partial"])) for row in rows]
+
+
+def loadMyNicknames(conn: sqlite3.Connection, game_id: int) -> set[str]:
+    """その試合の、自分の当時の名前(2つのアカウントが同じ試合にいれば2つ)。"""
+    rows = conn.execute("SELECT nickname FROM account_games WHERE game_id = ?", (game_id,))
+    return {row["nickname"] for row in rows}
 
 
 def setDetailStatus(conn: sqlite3.Connection, game_id: int, status: str) -> None:
-    conn.execute("UPDATE my_games SET detail_status = ? WHERE game_id = ?", (status, game_id))
+    conn.execute("UPDATE games SET detail_status = ? WHERE game_id = ?", (status, game_id))
 
 
 def setDetailComplete(conn: sqlite3.Connection, game_id: int, *, partial: bool) -> None:
     """詳細を取得済みにする。partial は、参加者の一部の行を読めなかったとき True。"""
     conn.execute(
         """
-        UPDATE my_games
+        UPDATE games
         SET detail_status = ?, detail_attempts = IIF(?, ?, MAX(detail_attempts, 0))
         WHERE game_id = ?
         """,
@@ -557,15 +599,13 @@ def setDetailComplete(conn: sqlite3.Connection, game_id: int, *, partial: bool) 
 
 def resetDetailFailures(conn: sqlite3.Connection) -> None:
     """失敗した試合の失敗回数を0に戻す(あきらめた試合も、もう一度取得の対象にする)。"""
-    conn.execute(
-        "UPDATE my_games SET detail_attempts = 0 WHERE detail_status = ?", (DETAIL_FAILED,)
-    )
+    conn.execute("UPDATE games SET detail_attempts = 0 WHERE detail_status = ?", (DETAIL_FAILED,))
 
 
 def markDetailFailed(conn: sqlite3.Connection, game_id: int) -> None:
     """詳細の取得に失敗したことを記録し、失敗回数を1増やす。"""
     conn.execute(
-        "UPDATE my_games SET detail_status = ?, detail_attempts = detail_attempts + 1 "
+        "UPDATE games SET detail_status = ?, detail_attempts = detail_attempts + 1 "
         "WHERE game_id = ?",
         (DETAIL_FAILED, game_id),
     )

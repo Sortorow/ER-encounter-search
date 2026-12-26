@@ -13,14 +13,15 @@ from er_encounter_search.core.data_deletion import (
     parseOlderThanDays,
     previewDeletion,
 )
-from er_encounter_search.core.normalize import normalizeNickname
 from er_encounter_search.core.search_local import searchPlayers
 from er_encounter_search.display import (
     describeDeletionConfirmation,
     describeDeletionResult,
     describeDeletionTarget,
 )
-from er_encounter_search.store import db, game_repo, meta_repo, name_repo, participant_repo
+from er_encounter_search.normalize import normalizeNickname
+from er_encounter_search.store import account_repo, db, game_repo, name_repo, participant_repo
+from game_data import saveOthers
 
 NOW = datetime.fromisoformat("2026-12-15T12:00:00+09:00")
 # 試合: (game_id, 開始日時, 参加者)。NOW から見て、5日前、40日前、100日前、200日前
@@ -59,11 +60,9 @@ def addGame(conn, game_id: int, start_dtm: str, nicknames: list[str]) -> None:
         give_up=0,
     )
     rows = [
-        participant_repo.EncounterRow(
-            game_id=game_id,
+        participant_repo.ParticipantRow(
             nickname=nickname,
             nickname_norm=normalizeNickname(nickname),
-            relation="enemy",
             team_number=2,
             character_num=20,
             game_rank=5,
@@ -77,15 +76,16 @@ def addGame(conn, game_id: int, start_dtm: str, nicknames: list[str]) -> None:
     ]
     with db.transaction(conn):
         game_repo.insertMyGames(conn, [my_row], "T")
-        participant_repo.replaceEncounters(conn, game_id, rows)
+        saveOthers(conn, game_id, rows)
 
 
 def storedGameIds(conn) -> set[int]:
-    return {row["game_id"] for row in conn.execute("SELECT game_id FROM my_games")}
+    return {row["game_id"] for row in conn.execute("SELECT game_id FROM games")}
 
 
 def storedNicknames(conn) -> set[str]:
-    return {row["nickname"] for row in conn.execute("SELECT nickname FROM encounters")}
+    rows = conn.execute("SELECT nickname FROM participant_names WHERE nickname != 'MyPlayer'")
+    return {row["nickname"] for row in rows}
 
 
 def testRangeNeedsAtLeastOneDay():
@@ -134,7 +134,7 @@ def testDeleteOlderThanDaysRemovesGamesAndTheirEncounters(conn):
     assert storedGameIds(conn) == {1}
     # 参加者は外部キーで一緒に消える。残った試合の参加者は残る
     assert storedNicknames(conn) == {"Recent01", "Shared"}
-    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == "2026-11-15T12:00:00+09:00"
+    assert account_repo.loadAccount(conn).deleted_before == "2026-11-15T12:00:00+09:00"
     # 検索にも出なくなる
     assert searchPlayers(conn, "OldSecret", exclude_bots=True) == []
     shared = searchPlayers(conn, "Shared", exclude_bots=True)
@@ -148,8 +148,8 @@ def testDeleteAllKeepsCharacterNamesAndLastSync(conn):
             {name_repo.KIND_CHARACTER: {1: "ジャッキー"}},
             "https://cdn.example.invalid/v1.txt",
         )
-        meta_repo.setMeta(conn, meta_repo.META_LAST_SYNC_AT, "2026-12-15T11:00:00+09:00")
-        meta_repo.setMeta(conn, meta_repo.META_LIST_READ_VERSION, "1.1")
+        account_repo.setAccountValue(conn, "last_sync_at", "2026-12-15T11:00:00+09:00")
+        account_repo.setAccountValue(conn, "list_read_version", "1.1")
 
     summary = deleteData(conn, DeletionRange(None), NOW)
 
@@ -157,24 +157,24 @@ def testDeleteAllKeepsCharacterNamesAndLastSync(conn):
     assert game_repo.countMyGames(conn) == 0
     assert participant_repo.countEncounters(conn) == 0
     # すべてのときは、今より前を削除した範囲として記録する
-    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == "2026-12-15T12:00:00+09:00"
+    assert account_repo.loadAccount(conn).deleted_before == "2026-12-15T12:00:00+09:00"
     assert name_repo.countCharacterNames(conn) == 1
-    assert meta_repo.getMeta(conn, meta_repo.META_LAST_SYNC_AT) == "2026-12-15T11:00:00+09:00"
-    assert meta_repo.getMeta(conn, meta_repo.META_LIST_READ_VERSION) == "1.1"
+    assert account_repo.loadAccount(conn).last_sync_at == "2026-12-15T11:00:00+09:00"
+    assert account_repo.loadAccount(conn).list_read_version == "1.1"
 
 
 def testDeletedRangeRecordKeepsTheNewestCutoff(conn):
     deleteData(conn, DeletionRange(10), NOW)
-    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == "2026-12-05T12:00:00+09:00"
+    assert account_repo.loadAccount(conn).deleted_before == "2026-12-05T12:00:00+09:00"
     # 削除した範囲の試合が戻っていた(途中で止めた同期など)ところで、より古い範囲を消しても、
     # 記録は新しいほうのまま(範囲はいつも「ある日時より前」なので、広いほうを残す)
     addGame(conn, 5, "2026-11-01T12:00:00+09:00", ["Restored"])
     summary = deleteData(conn, DeletionRange(30), NOW)
     assert summary.game_count == 1
-    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == "2026-12-05T12:00:00+09:00"
+    assert account_repo.loadAccount(conn).deleted_before == "2026-12-05T12:00:00+09:00"
     # より新しい範囲を消せば、記録も新しくなる
     deleteData(conn, DeletionRange(1), NOW)
-    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) == "2026-12-14T12:00:00+09:00"
+    assert account_repo.loadAccount(conn).deleted_before == "2026-12-14T12:00:00+09:00"
 
 
 def testNothingToDeleteChangesNothing(conn):
@@ -182,7 +182,7 @@ def testNothingToDeleteChangesNothing(conn):
     assert summary.game_count == 0
     assert storedGameIds(conn) == {1, 2, 3, 4}
     # 何も消していないので、削除した範囲も記録しない(差分の取得に影響させない)
-    assert meta_repo.getMeta(conn, meta_repo.META_DELETED_BEFORE) is None
+    assert account_repo.loadAccount(conn).deleted_before is None
     assert describeDeletionResult(summary) == "削除する試合はありませんでした"
 
 

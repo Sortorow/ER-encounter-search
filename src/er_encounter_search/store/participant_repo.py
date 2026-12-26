@@ -1,18 +1,35 @@
-"""同じ試合にいた参加者(encounters)の読み書き。docs/PLAN.md 4.1節、4.3節。"""
+"""試合の参加者(participants と participant_names)の読み書き。docs/PLAN.md 4.1節、4.3節。
+
+participants には自分も入っている。自分の行は account_games の seat で分かるので、同じ試合にいた人を
+探すときは除く。味方か敵かは、自分のチームの番号と比べて決める。
+"""
 
 import sqlite3
 from collections import defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from er_encounter_search.domain import RELATION_ALLY, RELATION_ENEMY, RELATION_SELF
+from er_encounter_search.store.account_repo import FIRST_ACCOUNT_ID
 from er_encounter_search.store.game_filter import GameFilter, whereClause
 from er_encounter_search.store.name_repo import joinCharacterName
 
 # bot の行か(値がない行は bot ではないとみなす)
-_IS_BOT = "(COALESCE(e.ml_bot, 0) != 0 OR COALESCE(e.is_ml_bot, 0) != 0)"
+_IS_BOT = "(COALESCE(p.ml_bot, 0) != 0 OR COALESCE(p.is_ml_bot, 0) != 0)"
 # bot の行を除く条件。:exclude_bots が 1 のときだけ効く
 _BOT_FILTER = f"(:exclude_bots = 0 OR NOT {_IS_BOT})"
+
+# 自分から見た関係
+_IS_ALLY = "p.team_number IS a.team_number"
+_RELATION = f"IIF({_IS_ALLY}, '{RELATION_ALLY}', '{RELATION_ENEMY}')"
+# 同じ試合にいた人(自分を除く)。CROSS JOIN は、この順に読ませるため(SQLite は左の表から読む)。
+# 名前の表から読むと、1行ごとに試合を探すので、検索が数倍遅くなる
+_MET_PLAYERS = """
+    account_games a
+      CROSS JOIN games g ON g.game_id = a.game_id
+      CROSS JOIN participants p ON p.game_id = a.game_id AND p.seat != a.seat
+"""
+_NAMES = "CROSS JOIN participant_names n ON n.game_id = p.game_id AND n.seat = p.seat"
 
 # 検索結果の並べ替えの列(画面の表の列の名前と同じ)と、クエリで比べる値
 SORT_NICKNAME = "nickname"
@@ -21,7 +38,7 @@ SORT_ENEMY = "enemy"
 SORT_LAST_MET = "last_met"
 _SORT_EXPRESSIONS = {
     # 名前は、正規化した名前(全角と半角、大文字と小文字の違いをなくしたもの)で比べる
-    SORT_NICKNAME: ("e.nickname_norm", "e.nickname"),
+    SORT_NICKNAME: ("n.nickname_norm", "n.nickname"),
     SORT_ALLY: ("ally_count",),
     SORT_ENEMY: ("enemy_count",),
     SORT_LAST_MET: ("last_met_epoch",),
@@ -29,13 +46,11 @@ _SORT_EXPRESSIONS = {
 
 
 @dataclass(frozen=True)
-class EncounterRow:
-    """encounters テーブルの1行。"""
+class ParticipantRow:
+    """参加者の1人(自分を含む)の、保存する値。"""
 
-    game_id: int
     nickname: str
     nickname_norm: str
-    relation: str  # 'ally' か 'enemy'
     team_number: int | None
     character_num: int | None
     game_rank: int | None
@@ -94,27 +109,25 @@ def _boolToInt(value: bool | None) -> int | None:
     return None if value is None else int(value)
 
 
-def replaceEncounters(
-    conn: sqlite3.Connection, game_id: int, encounters: Iterable[EncounterRow]
+def replaceParticipants(
+    conn: sqlite3.Connection, game_id: int, participants: Sequence[ParticipantRow]
 ) -> None:
-    """その試合の参加者を入れ替える(DELETE してから INSERT)。
+    """その試合の参加者(自分を含む全員)を入れ替える(DELETE してから INSERT)。
 
     同じ試合を取り直しても主キーが衝突しないようにするため。トランザクションは呼び出し側で張る。
     """
-    conn.execute("DELETE FROM encounters WHERE game_id = ?", (game_id,))
+    conn.execute("DELETE FROM participants WHERE game_id = ?", (game_id,))
     conn.executemany(
         """
-        INSERT INTO encounters(
-          game_id, nickname, nickname_norm, relation, team_number, character_num,
+        INSERT INTO participants(
+          game_id, seat, team_number, character_num,
           game_rank, pre_made, give_up, ml_bot, is_ml_bot, bot_level
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             (
                 game_id,
-                row.nickname,
-                row.nickname_norm,
-                row.relation,
+                seat,
                 row.team_number,
                 row.character_num,
                 row.game_rank,
@@ -124,8 +137,23 @@ def replaceEncounters(
                 _boolToInt(row.is_ml_bot),
                 row.bot_level,
             )
-            for row in encounters
+            for seat, row in enumerate(participants)
         ],
+    )
+    conn.executemany(
+        "INSERT INTO participant_names(game_id, seat, nickname, nickname_norm) VALUES (?, ?, ?, ?)",
+        [(game_id, seat, row.nickname, row.nickname_norm) for seat, row in enumerate(participants)],
+    )
+    # 自分の行の番号を覚える
+    conn.execute(
+        """
+        UPDATE account_games SET seat = (
+          SELECT MIN(n.seat) FROM participant_names n
+          WHERE n.game_id = account_games.game_id AND n.nickname = account_games.nickname
+        )
+        WHERE game_id = ?
+        """,
+        (game_id,),
     )
 
 
@@ -133,7 +161,13 @@ def replaceEncounters(
 
 
 def countEncounters(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT COUNT(*) AS n FROM encounters").fetchone()["n"]
+    """同じ試合にいた人の延べ人数(自分を除く。bot を含む)。"""
+    row = conn.execute(
+        """
+        SELECT (SELECT COUNT(*) FROM participants) - (SELECT COUNT(seat) FROM account_games) AS n
+        """
+    ).fetchone()
+    return row["n"]
 
 
 def escapeLike(text: str) -> str:
@@ -166,26 +200,26 @@ def findPlayers(
     }
     conditions = [_BOT_FILTER]
     if normalized:
-        conditions.append("e.nickname_norm LIKE '%' || :pattern || '%' ESCAPE '\\'")
+        conditions.append("n.nickname_norm LIKE '%' || :pattern || '%' ESCAPE '\\'")
         params["pattern"] = escapeLike(normalized)
     if character_nums is not None:
         numbers = {
             f"character{index}": number for index, number in enumerate(sorted(set(character_nums)))
         }
-        conditions.append(f"e.character_num IN ({', '.join(':' + name for name in numbers)})")
+        conditions.append(f"p.character_num IN ({', '.join(':' + name for name in numbers)})")
         params.update(numbers)
     rows = conn.execute(
         f"""
-        SELECT e.nickname,
-               SUM(e.relation = '{RELATION_ALLY}')         AS ally_count,
-               SUM(e.relation = '{RELATION_ENEMY}')        AS enemy_count,
-               SUM(e.nickname_norm = :normalized) > 0      AS is_exact,
+        SELECT n.nickname,
+               SUM({_IS_ALLY})                             AS ally_count,
+               SUM(NOT ({_IS_ALLY}))                       AS enemy_count,
+               SUM(n.nickname_norm = :normalized) > 0      AS is_exact,
                MAX(unixepoch(g.start_dtm))                 AS last_met_epoch,
                g.start_dtm                                 AS last_met
-        FROM encounters e JOIN my_games g USING (game_id)
+        FROM {_MET_PLAYERS} {_NAMES}
         {whereClause(conditions)}
-        GROUP BY e.nickname
-        ORDER BY is_exact DESC, {order}, last_met_epoch DESC, e.nickname
+        GROUP BY n.nickname
+        ORDER BY is_exact DESC, {order}, last_met_epoch DESC, n.nickname
         LIMIT :limit
         """,
         # last_met は、MIN() と MAX() がクエリに1つだけなので、MAX(unixepoch(...)) が最大の行の
@@ -206,12 +240,12 @@ def listEncounters(
     """そのニックネーム(完全一致)と同じだった試合を、新しい順に返す。"""
     rows = conn.execute(
         f"""
-        SELECT g.game_id, g.start_dtm, g.matching_mode, e.relation, e.character_num,
-               e.game_rank, e.pre_made, g.my_character_num, g.my_game_rank,
-               cn.name AS character_name
-        FROM encounters e JOIN my_games g USING (game_id)
-          {joinCharacterName("e.character_num")}
-        WHERE e.nickname = :nickname
+        SELECT g.game_id, g.start_dtm, g.matching_mode, {_RELATION} AS relation, p.character_num,
+               p.game_rank, p.pre_made, a.character_num AS my_character_num,
+               a.game_rank AS my_game_rank, cn.name AS character_name
+        FROM {_MET_PLAYERS} {_NAMES}
+          {joinCharacterName("p.character_num")}
+        WHERE n.nickname = :nickname
           AND {_BOT_FILTER}
         ORDER BY unixepoch(g.start_dtm) DESC, g.game_id DESC
         """,
@@ -238,10 +272,10 @@ def loadUsedCharacters(conn: sqlite3.Connection, *, exclude_bots: bool) -> dict[
     """参加者が使っていたキャラの番号と名前(名前を取得していなければ None)。"""
     rows = conn.execute(
         f"""
-        SELECT DISTINCT e.character_num, cn.name
-        FROM encounters e
-          {joinCharacterName("e.character_num")}
-        WHERE e.character_num IS NOT NULL
+        SELECT DISTINCT p.character_num, cn.name
+        FROM {_MET_PLAYERS}
+          {joinCharacterName("p.character_num")}
+        WHERE p.character_num IS NOT NULL
           AND {_BOT_FILTER}
         """,
         {"exclude_bots": int(exclude_bots)},
@@ -255,15 +289,15 @@ def loadCharactersByGame(
     """条件に合う試合ごとに、relation の側にいたキャラの番号の集合を返す。
 
     キャラが分からない行は除く。該当する行がない試合は、結果に入らない。
-    CROSS JOIN は、試合を先に絞り込ませるため(SQLite は左の表から読む)。JOIN だと参加者の表を全部
-    読むので、「直近90日」の集計でも、DB が大きくなるほど遅くなる。
+    CROSS JOIN は、試合を先に絞り込ませるため。JOIN だと参加者の表を全部読むことがあり、
+    「直近90日」の集計でも、DB が大きくなるほど遅くなる。
     """
     conditions, params = game_filter.toSql()
-    conditions += ["e.relation = :relation", "e.character_num IS NOT NULL", _BOT_FILTER]
+    conditions += [f"{_RELATION} = :relation", "p.character_num IS NOT NULL", _BOT_FILTER]
     rows = conn.execute(
         f"""
-        SELECT e.game_id, e.character_num
-        FROM my_games g CROSS JOIN encounters e ON e.game_id = g.game_id
+        SELECT p.game_id, p.character_num
+        FROM {_MET_PLAYERS}
         {whereClause(conditions)}
         """,
         params | {"relation": relation, "exclude_bots": int(exclude_bots)},
@@ -274,46 +308,49 @@ def loadCharactersByGame(
     return dict(characters)
 
 
-def loadParticipants(conn: sqlite3.Connection, game_id: int) -> list[Participant]:
+def loadParticipants(
+    conn: sqlite3.Connection, game_id: int, account_id: int = FIRST_ACCOUNT_ID
+) -> list[Participant]:
     """その試合の参加者全員(先頭は自分)を返す。
 
     参加者を取得していない試合では、自分だけになる。試合がなければ空のリスト。
     """
     me = conn.execute(
         f"""
-        SELECT g.my_nickname, g.my_team_number, g.my_character_num, g.my_game_rank,
+        SELECT a.nickname, a.team_number, a.character_num, a.game_rank,
                cn.name AS character_name, json_extract(s.stats_json, '$.preMade') AS pre_made
-        FROM my_games g
-          {joinCharacterName("g.my_character_num")}
-          LEFT JOIN my_game_stats s ON s.game_id = g.game_id
-        WHERE g.game_id = ?
+        FROM account_games a
+          {joinCharacterName("a.character_num")}
+          LEFT JOIN account_game_stats s
+            ON s.account_id = a.account_id AND s.game_id = a.game_id
+        WHERE a.account_id = ? AND a.game_id = ?
         """,
-        (game_id,),
+        (account_id, game_id),
     ).fetchone()
     if me is None:
         return []
     participants = [
         Participant(
             relation=RELATION_SELF,
-            nickname=me["my_nickname"],
-            character_num=me["my_character_num"],
+            nickname=me["nickname"],
+            character_num=me["character_num"],
             character_name=me["character_name"],
-            game_rank=me["my_game_rank"],
+            game_rank=me["game_rank"],
             # 成績は許可リストで数値に絞って保存しているが、念のため整数のときだけ使う
             pre_made=me["pre_made"] if type(me["pre_made"]) is int else None,
             is_bot=False,
-            team_number=me["my_team_number"],
+            team_number=me["team_number"],
         )
     ]
     rows = conn.execute(
         f"""
-        SELECT e.relation, e.nickname, e.character_num, cn.name AS character_name, e.game_rank,
-               e.pre_made, e.team_number, {_IS_BOT} AS is_bot
-        FROM encounters e
-          {joinCharacterName("e.character_num")}
-        WHERE e.game_id = ?
+        SELECT {_RELATION} AS relation, n.nickname, p.character_num, cn.name AS character_name,
+               p.game_rank, p.pre_made, p.team_number, {_IS_BOT} AS is_bot
+        FROM {_MET_PLAYERS} {_NAMES}
+          {joinCharacterName("p.character_num")}
+        WHERE a.account_id = ? AND a.game_id = ?
         """,
-        (game_id,),
+        (account_id, game_id),
     ).fetchall()
     participants.extend(
         Participant(

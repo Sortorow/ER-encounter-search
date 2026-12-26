@@ -78,8 +78,8 @@ from er_encounter_search.display import (
 )
 from er_encounter_search.domain import API_HISTORY_DAYS
 from er_encounter_search.setting_items import SettingError, iterSettings
-from er_encounter_search.store import game_repo, meta_repo, name_repo, participant_repo
-from er_encounter_search.store.db import SchemaVersionError, openDb
+from er_encounter_search.store import account_repo, game_repo, name_repo, participant_repo
+from er_encounter_search.store.db import DbUpgradeError, SchemaVersionError, openDb
 from er_encounter_search.store.participant_repo import EncounterDetail, PlayerSummary
 from er_encounter_search.store.sync_lock import SyncLockedError, acquireSyncLock
 from er_encounter_search.sync_text import (
@@ -171,7 +171,7 @@ def runSyncMyGames(args: argparse.Namespace) -> int:
     db_path = getDbPath()
     # 画面や別の CLI と同時に同期しない(合わせて毎秒の上限を超えないように)
     with acquireSyncLock(db_path):
-        conn = openDb(db_path)
+        conn = openDb(db_path, lock_held=True)
         try:
             # 差分だけを読む(削除した範囲は取り直さない)。全体を読み直すのは sync
             print_event = makeSyncPrinter(conn, config.rate_per_sec)
@@ -199,7 +199,7 @@ def runSync(args: argparse.Namespace) -> int:
     db_path = getDbPath()
     # 画面や別の CLI と同時に同期しない(合わせて毎秒の上限を超えないように)
     with acquireSyncLock(db_path):
-        conn = openDb(db_path)
+        conn = openDb(db_path, lock_held=True)
         try:
             syncAll(
                 client,
@@ -277,7 +277,7 @@ def formatEncounterTable(details: list[EncounterDetail]) -> list[str]:
 
 def printStaleSyncWarning(conn: sqlite3.Connection) -> None:
     """最終同期から80日を超えていれば、同期を促す(PLAN.md 3章)。"""
-    last_sync_at = meta_repo.getMeta(conn, meta_repo.META_LAST_SYNC_AT)
+    last_sync_at = account_repo.loadAccount(conn).last_sync_at
     if last_sync_at is None:
         return
     message = describeStaleSync(datetime.fromisoformat(last_sync_at), nowDatetime())
@@ -377,7 +377,7 @@ def runDeleteData(args: argparse.Namespace) -> int:
 
     # 同期と同時には消さない(同期中の試合を消したり、消した直後に書き戻されたりしないように)
     with acquireSyncLock(db_path):
-        conn = openDb(db_path)
+        conn = openDb(db_path, lock_held=True)
         try:
             summary = deleteData(conn, deletion_range, nowDatetime())
         finally:
@@ -490,7 +490,7 @@ def runCommand(args: argparse.Namespace) -> int:
     """コマンドを実行し、エラーを端末に出す文と終了コードに直す。"""
     try:
         return args.handler(args)
-    except (ConfigError, ApiKeyNotFoundError, SchemaVersionError) as error:
+    except (ConfigError, ApiKeyNotFoundError, SchemaVersionError, DbUpgradeError) as error:
         logStoppedError(error)
         print(describeSyncError(error), file=sys.stderr)
         return EXIT_CONFIG_ERROR

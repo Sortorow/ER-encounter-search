@@ -1,7 +1,7 @@
 """試合の履歴のテストで使う、DB に自分の試合と参加者を足す関数。実際の API は呼ばない。"""
 
 from er_encounter_search.api.models import UserGameRow
-from er_encounter_search.core.normalize import normalizeNickname
+from er_encounter_search.normalize import normalizeNickname
 from er_encounter_search.store import db, game_repo, participant_repo
 
 MY_NICKNAME = "MyPlayer"
@@ -47,9 +47,9 @@ def addGame(
         if own_stats is not None:
             game_repo.saveMyGameStats(conn, [my_row], "T")
         if participants:
-            participant_repo.replaceEncounters(
-                conn, game_id, [make(game_id) for make in participants]
-            )
+            for relation, row in participants:
+                assert relation == ("ally" if row.team_number == my_team else "enemy")
+            saveOthers(conn, game_id, [row for _relation, row in participants])
             game_repo.setDetailStatus(conn, game_id, game_repo.DETAIL_COMPLETE)
         if status is not None:
             game_repo.setDetailStatus(conn, game_id, status)
@@ -58,24 +58,52 @@ def addGame(
 
 
 def player(nickname: str, relation: str, rank: int | None, team: int, **overrides):
-    """addGame に渡す参加者。game_id は addGame が埋める。"""
+    """addGame に渡す参加者。relation は、team と合っているかを addGame が確かめる。"""
+    values = {
+        "nickname": nickname,
+        "nickname_norm": normalizeNickname(nickname),
+        "team_number": team,
+        "character_num": 20,
+        "game_rank": rank,
+        "pre_made": 1,
+        "give_up": 0,
+        "ml_bot": False,
+        "is_ml_bot": False,
+        "bot_level": 0,
+    }
+    values.update(overrides)
+    return relation, participant_repo.ParticipantRow(**values)
 
-    def make(game_id: int) -> participant_repo.EncounterRow:
-        values = {
-            "game_id": game_id,
-            "nickname": nickname,
-            "nickname_norm": normalizeNickname(nickname),
-            "relation": relation,
-            "team_number": team,
-            "character_num": 20,
-            "game_rank": rank,
-            "pre_made": 1,
-            "give_up": 0,
-            "ml_bot": False,
-            "is_ml_bot": False,
-            "bot_level": 0,
-        }
-        values.update(overrides)
-        return participant_repo.EncounterRow(**values)
 
-    return make
+def saveOthers(conn, game_id: int, others) -> None:
+    """自分以外の参加者を渡し、自分の行を足して保存する(トランザクションは呼び出し側で張る)。"""
+    me = conn.execute("SELECT * FROM account_games WHERE game_id = ?", (game_id,)).fetchone()
+    my_row = participant_repo.ParticipantRow(
+        nickname=me["nickname"],
+        nickname_norm=normalizeNickname(me["nickname"]),
+        team_number=me["team_number"],
+        character_num=me["character_num"],
+        game_rank=me["game_rank"],
+        pre_made=1,
+        give_up=0,
+        ml_bot=False,
+        is_ml_bot=False,
+        bot_level=0,
+    )
+    participant_repo.replaceParticipants(conn, game_id, [*others, my_row])
+
+
+def loadOthers(conn, game_id: int) -> list[dict]:
+    """保存した自分以外の参加者の、すべての列と relation。"""
+    rows = conn.execute(
+        """
+        SELECT p.*, n.nickname, n.nickname_norm,
+               IIF(p.team_number = a.team_number, 'ally', 'enemy') AS relation
+        FROM account_games a
+          JOIN participants p ON p.game_id = a.game_id AND p.seat != a.seat
+          JOIN participant_names n ON n.game_id = p.game_id AND n.seat = p.seat
+        WHERE a.game_id = ? ORDER BY p.seat
+        """,
+        (game_id,),
+    )
+    return [dict(row) for row in rows]

@@ -163,6 +163,10 @@ def describeDeletionConfirmation(summary: DeletionSummary) -> str:
             f"同期しても戻りません(残りの {recoverable} 件は「同期」で取り直せます)。"
         )
     lines.append("「最新の情報を取得」では、削除した試合は取り直しません。")
+    if summary.has_backup:
+        lines.append(
+            "アプリの更新のときに作ったデータの控え(encounters.db.backup)も、一緒に削除します。"
+        )
     return "\n".join(lines)
 
 

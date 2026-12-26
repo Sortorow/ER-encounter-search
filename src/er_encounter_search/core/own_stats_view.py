@@ -1,6 +1,6 @@
 """試合ごとの自分の成績の表示。docs/PLAN_STATS.md 4.5節(S2-3、S2-4)。
 
-保存した成績(my_game_stats の JSON)と名前の辞書(game_names)から、試合の履歴の「自分の成績」の
+保存した成績(account_game_stats の JSON)と名前の辞書(game_names)から、試合の履歴の「自分の成績」の
 タブに出す内容を作る。数字は列に分けた表、ビルドは項目ごとの行にする。
 ビルドの読み取り(describeBuild)は、試合の履歴の「ビルド」の表示(S2-4)でも使う。
 

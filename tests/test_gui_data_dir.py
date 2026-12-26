@@ -115,7 +115,7 @@ def addFakeData(games: int, nickname: str = FAKE_NICKNAME) -> None:
 
 def gameCount(app: EncounterApp) -> int:
     assert app.conn is not None
-    return app.conn.execute("SELECT COUNT(*) FROM my_games").fetchone()[0]
+    return app.conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
 
 
 def fileNames(folder: Path) -> list[str]:

@@ -41,7 +41,7 @@ def makeOldData(folder, *, games=3):
 def countGames(db_path) -> int:
     conn = sqlite3.connect(str(db_path))
     try:
-        return conn.execute("SELECT COUNT(*) FROM my_games").fetchone()[0]
+        return conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
     finally:
         conn.close()
 
@@ -74,7 +74,7 @@ def testCopyDataCreatesDefaultsWhenOldFolderIsEmpty(tmp_path):
     assert loadConfig(new_dir / "config.json") == AppConfig()
     conn = db.openDb(new_dir / "encounters.db")
     try:
-        assert conn.execute("SELECT COUNT(*) FROM my_games").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 0
     finally:
         conn.close()
 

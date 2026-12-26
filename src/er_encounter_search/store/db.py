@@ -1,22 +1,39 @@
 """DB の接続、スキーマ作成、マイグレーション。
 
 接続はスレッドをまたいで共有しない。スレッドごとに openDb() で開く(WAL モード)。
+
+前の版の DB の形を新しくするとき(docs/PLAN.md 13章):
+- 同期のロックを取る。別の画面が形を新しくしている途中なら、終わるのを少し待つ。
+- 先に、DB の控え(encounters.db.backup)を作って確かめる。作れなければ、形を変えない。
+- 全体を1つのトランザクションで行い、失敗したら元に戻す。
+- 控えは「データの削除」をするまで残す(core/data_deletion.py。他人の名前が入っているため、
+  データを消すときは一緒に消す)。戻すときは、控えの名前を encounters.db にする。
 """
 
 import json
 import logging
+import os
 import sqlite3
-from collections.abc import Iterator, Mapping
-from contextlib import closing, contextmanager
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 5
+from er_encounter_search.store.account_migration import migrateToAccounts
+from er_encounter_search.store.sync_lock import SyncLock, SyncLockedError, acquireSyncLock
+
+SCHEMA_VERSION = 6
+# 形を新しくする前の DB の控え(DB のファイル名に付ける)
+BACKUP_SUFFIX = ".backup"
+# 別の画面が形を新しくしているときに、待つ時間
+UPGRADE_LOCK_WAIT_SEC = 10.0
+UPGRADE_LOCK_RETRY_SEC = 0.2
 
 logger = logging.getLogger(__name__)
 
-# バージョンごとのマイグレーション。キーは「そのバージョンにするための SQL」
-_MIGRATIONS: dict[int, tuple[str, ...]] = {
+# バージョンごとのマイグレーション。キーは「そのバージョンにするための SQL か関数」
+_MIGRATIONS: dict[int, tuple[str, ...] | Callable[[sqlite3.Connection], None]] = {
     1: (
         """
         CREATE TABLE my_games (
@@ -94,11 +111,20 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         """,
         "DROP TABLE character_names",
     ),
+    # 複数のアカウントを持てる形(PLAN_REFACTORING.md の R5)
+    6: migrateToAccounts,
 }
 
 
 class SchemaVersionError(Exception):
     """DB のスキーマが、このアプリより新しい。"""
+
+    # メッセージをログに書いてよい(app_log.py)
+    is_log_safe = True
+
+
+class DbUpgradeError(Exception):
+    """DB の形を新しくできない。DB は前のまま。メッセージはそのまま画面や端末に出す。"""
 
     # メッセージをログに書いてよい(app_log.py)
     is_log_safe = True
@@ -117,8 +143,12 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         conn.execute("COMMIT")
 
 
-def openDb(path: Path | str) -> sqlite3.Connection:
-    """DB を開き、必要ならスキーマを作成・更新する。"""
+def openDb(path: Path | str, *, lock_held: bool = False) -> sqlite3.Connection:
+    """DB を開き、必要ならスキーマを作成・更新する。
+
+    lock_held は、呼び出し側が同期のロックを取っているとき True(同じロックは二重に取れない)。
+    前の版の DB の形を新しくできなければ、DbUpgradeError か SyncLockedError(DB は前のまま)。
+    """
     is_memory = str(path) == ":memory:"
     if not is_memory:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -130,7 +160,7 @@ def openDb(path: Path | str) -> sqlite3.Connection:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=5000")
-        _migrate(conn)
+        _migrate(conn, None if is_memory else Path(path), lock_held=lock_held)
     except BaseException:
         conn.close()
         raise
@@ -177,7 +207,62 @@ def _readSchemaVersion(conn: sqlite3.Connection) -> int:
     return int(row["value"]) if row is not None else 0
 
 
-def _migrate(conn: sqlite3.Connection) -> None:
+def getBackupPath(db_path: Path) -> Path:
+    """形を新しくする前の DB の控えの場所。"""
+    return db_path.with_name(db_path.name + BACKUP_SUFFIX)
+
+
+def findBackup(conn: sqlite3.Connection) -> Path | None:
+    """開いている DB の控えの場所。控えがないか、メモリの DB なら None。"""
+    file_name = conn.execute("PRAGMA database_list").fetchone()["file"]
+    if not file_name:
+        return None
+    backup_path = getBackupPath(Path(file_name))
+    return backup_path if backup_path.exists() else None
+
+
+def _makeBackup(db_path: Path) -> None:
+    """DB の控えを作り、壊れていないかを確かめる。作れなければ DbUpgradeError。"""
+    backup_path = getBackupPath(db_path)
+    # 途中で失敗したものを控えと間違えないように、別の名前で作ってから、本来の名前にする
+    making_path = backup_path.with_name(backup_path.name + ".making")
+    try:
+        making_path.unlink(missing_ok=True)
+        copyDb(db_path, making_path)
+        result = quickCheck(making_path)
+        if result != "ok":
+            raise DbUpgradeError(
+                "データの形を新しくする前に控えを作りましたが、控えが壊れていました。"
+                "データは前のまま変えていません"
+            )
+        os.replace(making_path, backup_path)
+    except (OSError, sqlite3.Error) as error:
+        raise DbUpgradeError(
+            "データの形を新しくする前の控えを作れませんでした。データは前のまま変えていません。"
+            f"「保存先」のドライブの空きを確かめてください({type(error).__name__}: "
+            f"{error.strerror if isinstance(error, OSError) else error})"
+        ) from error
+    finally:
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                making_path.with_name(making_path.name + suffix).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _waitForLock(db_path: Path) -> SyncLock:
+    """同期のロックを取る。別の画面が形を新しくしている間は、少し待つ。"""
+    deadline = time.monotonic() + UPGRADE_LOCK_WAIT_SEC
+    while True:
+        try:
+            return acquireSyncLock(db_path)
+        except SyncLockedError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(UPGRADE_LOCK_RETRY_SEC)
+
+
+def _migrate(conn: sqlite3.Connection, path: Path | None, *, lock_held: bool) -> None:
     conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     current = _readSchemaVersion(conn)
     if current > SCHEMA_VERSION:
@@ -185,14 +270,49 @@ def _migrate(conn: sqlite3.Connection) -> None:
             f"DB のスキーマ(バージョン {current})が、このアプリ(バージョン {SCHEMA_VERSION})"
             "より新しいため開けません。アプリを新しい版にしてください"
         )
-    for version in range(current + 1, SCHEMA_VERSION + 1):
-        with transaction(conn):
-            for statement in _MIGRATIONS[version]:
-                conn.execute(statement)
-            conn.execute(
-                "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (str(version),),
-            )
-    if current < SCHEMA_VERSION:
+    if current == SCHEMA_VERSION:
+        return
+    if current == 0 or path is None:
+        # 新しい DB。なくなって困るデータはないので、控えは要らない
+        _applyMigrations(conn)
         logger.info("DB の形を版 %d から %d にしました", current, SCHEMA_VERSION)
+        return
+
+    lock: AbstractContextManager[object] = nullcontext() if lock_held else _waitForLock(path)
+    with lock:
+        # 待っている間に、別の画面が新しくしたかもしれない
+        current = _readSchemaVersion(conn)
+        if current >= SCHEMA_VERSION:
+            return
+        _makeBackup(path)
+        try:
+            _applyMigrations(conn)
+        except Exception as error:
+            raise DbUpgradeError(
+                "データの形を新しくできませんでした。データは消えていません。"
+                f"前の版のアプリなら、そのまま使えます({type(error).__name__}: {error})"
+            ) from error
+        logger.info("DB の形を版 %d から %d にしました", current, SCHEMA_VERSION)
+        try:
+            # 前の表の分の空きを詰める。詰められなくても、使うのに困らない
+            compactDb(conn)
+        except sqlite3.Error as error:
+            logger.warning("DB を詰め直せませんでした: %s", error)
+
+
+def _applyMigrations(conn: sqlite3.Connection) -> None:
+    """今の版の次から SCHEMA_VERSION まで進める。途中で失敗したら、全部を元に戻す。"""
+    with transaction(conn):
+        # 別の画面が同時に進めていることがあるので、書き込みを止めてから版を読む
+        for version in range(_readSchemaVersion(conn) + 1, SCHEMA_VERSION + 1):
+            migration = _MIGRATIONS[version]
+            if callable(migration):
+                migration(conn)
+            else:
+                for statement in migration:
+                    conn.execute(statement)
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(SCHEMA_VERSION),),
+        )

@@ -31,7 +31,7 @@ WORK_DIR = REPO_ROOT / "build"
 EXE_NAME = APP_NAME + (".exe" if sys.platform == "win32" else "")
 
 # DB とその付属のファイル(同期のロックを含む)
-DB_FILE_SUFFIXES = (".db", ".db-wal", ".db-shm", ".sync.lock")
+DB_FILE_SUFFIXES = (".db", ".db-wal", ".db-shm", ".sync.lock", ".db.backup")
 # exe のフォルダの中の、ライセンスの画面に出す文の置き場所(_internal は PyInstaller の既定)
 LICENSE_TEXTS_IN_APP = Path("_internal") / PACKAGE_NAME / LICENSE_TEXTS_DIR
 
