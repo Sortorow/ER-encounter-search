@@ -103,6 +103,28 @@ def detailLines(build: BuildView) -> list[TextLine]:
     ]
 
 
+def makeBuildText(parent: ttk.Frame, *, height: int = DETAIL_LINES) -> tk.Text:
+    """1人分のビルドの欄(行は detailLines で作る)。1試合の比較の画面でも使う。
+
+    呼び名と内容をタブの位置でそろえ、折り返した行は内容の位置から始める。
+    """
+    body_font = tkfont.nametofont("TkDefaultFont")
+    text = makeReadOnlyText(parent, height=height)
+    label_width = max(body_font.measure(label) for label in DETAIL_LABELS) + LABEL_GAP
+    weapon_width = body_font.measure(WEAPON_SAMPLE) + COLUMN_GAP
+    tactical_width = body_font.measure(TACTICAL_LABEL) + LABEL_GAP
+    text.tag_configure(
+        TAG_DETAIL,
+        tabs=(
+            label_width,
+            label_width + weapon_width,
+            label_width + weapon_width + tactical_width,
+        ),
+        lmargin2=label_width,
+    )
+    return text
+
+
 class BuildPanel:
     """「ビルド」の表示。parent に置く枠(frame)と、その中の部品を持つ。
 
@@ -165,29 +187,11 @@ class BuildPanel:
         ttk.Label(detail_title_row, text=OPEN_GAME_HINT).grid(
             row=0, column=1, sticky="e", padx=(12, 0)
         )
-        self.detail_text = self._buildDetail(frame)
+        self.detail_text = makeBuildText(frame)
         self.detail_text.grid(row=3, column=0, sticky="ew")
         ttk.Label(frame, text="\n".join(BUILD_LEGEND_LINES), justify="left").grid(
             row=4, column=0, sticky="w", pady=(6, 0)
         )
-
-    def _buildDetail(self, parent: ttk.Frame) -> tk.Text:
-        """下の欄。呼び名と内容をタブの位置でそろえ、折り返した行は内容の位置から始める。"""
-        body_font = tkfont.nametofont("TkDefaultFont")
-        text = makeReadOnlyText(parent, height=DETAIL_LINES)
-        label_width = max(body_font.measure(label) for label in DETAIL_LABELS) + LABEL_GAP
-        weapon_width = body_font.measure(WEAPON_SAMPLE) + COLUMN_GAP
-        tactical_width = body_font.measure(TACTICAL_LABEL) + LABEL_GAP
-        text.tag_configure(
-            TAG_DETAIL,
-            tabs=(
-                label_width,
-                label_width + weapon_width,
-                label_width + weapon_width + tactical_width,
-            ),
-            lmargin2=label_width,
-        )
-        return text
 
     def detailText(self) -> str:
         """下の欄の文字(テストと確認用)。"""

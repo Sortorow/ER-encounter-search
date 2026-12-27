@@ -13,6 +13,8 @@ from er_encounter_search.domain import API_HISTORY_DAYS, DEFAULT_MODES, GAME_MOD
 
 # 列の幅に足す余白(ピクセル)
 COLUMN_PADDING = 20
+# 列の境目を動かして縮められる、いちばん狭い幅(ピクセル)
+MIN_COLUMN_WIDTH = 40
 # 表の高さ(行数)。高 DPI の小さめの画面にも収まるように
 TREE_HEIGHT_ROWS = 14
 
@@ -63,10 +65,13 @@ def makeTree(
     row: int,
     stretch: set[str],
     height: int = TREE_HEIGHT_ROWS,
+    x_scroll: bool = False,
 ) -> ttk.Treeview:
     """見出し付きの表と縦のスクロールバーを置く。列の幅は文字の大きさから決める。
 
     height は、表が求める行の数。置いた場所が広ければ、それに合わせて広がる。
+    x_scroll なら、横のスクロールバーも置く(row の次の行を使う)。置いた場所が狭いときは、列を
+    縮めずに、横にスクロールして見る。
     """
     parent.columnconfigure(0, weight=1)
     parent.rowconfigure(row, weight=1)
@@ -82,11 +87,18 @@ def makeTree(
     for name, heading, sample, anchor in columns:
         width = max(heading_font.measure(heading), body_font.measure(sample)) + COLUMN_PADDING
         tree.heading(name, text=heading, anchor=anchor)
-        tree.column(name, width=width, minwidth=40, anchor=anchor, stretch=name in stretch)
+        stretches = name in stretch
+        # 広がる列は、場所が狭いと縮む。横にスクロールする表では、初めの幅より縮めない
+        min_width = width if x_scroll and stretches else MIN_COLUMN_WIDTH
+        tree.column(name, width=width, minwidth=min_width, anchor=anchor, stretch=stretches)
     scrollbar = ttk.Scrollbar(parent, orient="vertical", command=tree.yview)
     tree.configure(yscrollcommand=scrollbar.set)
     tree.grid(row=row, column=0, sticky="nsew")
     scrollbar.grid(row=row, column=1, sticky="ns")
+    if x_scroll:
+        x_scrollbar = ttk.Scrollbar(parent, orient="horizontal", command=tree.xview)
+        tree.configure(xscrollcommand=x_scrollbar.set)
+        x_scrollbar.grid(row=row + 1, column=0, sticky="ew")
     return tree
 
 

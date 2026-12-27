@@ -12,6 +12,8 @@
 - 絞り込みは、キャラ、モード、期間、順位。既定は、すべてのキャラ、Normal と Rank、直近90日、
   すべての順位。キャラの選択肢は、モードと期間で絞り込んだ試合で使ったキャラ(試合の多い順)。
 - 一覧は、見出しをクリックすると並べ替える。既定は日時の新しい順。
+- 右の上の「全員の成績を見る」で、選んだ試合の全員の成績を別のウィンドウに出す
+  (comparison_controller.py)。押せるのは、比較できるモードの試合で、同期していないときだけ。
 - プレイヤー検索のタブから、試合を指定して開ける(showGame)。その試合が絞り込みで隠れていれば、
   絞り込みを「すべて」に戻す。
 """
@@ -26,6 +28,7 @@ from typing import Any
 
 from er_encounter_search.config import AppConfig
 from er_encounter_search.core.build_list import listBuilds
+from er_encounter_search.core.game_comparison import COMPARABLE_MODES
 from er_encounter_search.core.match_history import (
     STATUS_COMPLETE,
     STATUS_FAILED,
@@ -110,6 +113,7 @@ BOT_MARK = "bot"
 
 PARTICIPANTS_PAGE_TITLE = "参加者"
 OWN_STATS_PAGE_TITLE = "自分の成績"
+COMPARE_BUTTON_TEXT = "全員の成績を見る"
 
 GAMES_TITLE = "自分の試合"
 NO_GAMES_MESSAGE = "自分の試合のデータがありません。「同期」を押してください"
@@ -137,6 +141,7 @@ class HistoryTab:
 
     DB の接続と設定は、画面(app.py)が持っているものを関数で受け取る。
     now は「直近N日」の基準の時刻(テストで差し替える)。
+    on_compare は、「全員の成績を見る」を押したときに呼ぶ関数(引数は選んだ試合)。
     """
 
     def __init__(
@@ -147,11 +152,15 @@ class HistoryTab:
         get_account_id: Callable[[], int],
         get_config: Callable[[], AppConfig],
         now: Callable[[], datetime],
+        on_compare: Callable[[GameListItem], None],
     ):
         self._get_conn = get_conn
         self._get_account_id = get_account_id
         self._get_config = get_config
         self._now = now
+        self._on_compare = on_compare
+        # 同期中か、全員の成績を取得中か(終わるまで、次の取得を始められない)
+        self._fetching = False
         self._game_list: list[GameListItem] = []
         self._games: dict[int, GameListItem] = {}
         # 選んだ試合(どちらの表示でも共通)
@@ -223,9 +232,14 @@ class HistoryTab:
         right.columnconfigure(0, weight=1)
         right.rowconfigure(1, weight=1)
         self.game_title_var = tk.StringVar(value=NO_SELECTION_MESSAGE)
-        ttk.Label(right, textvariable=self.game_title_var).grid(
-            row=0, column=0, sticky="w", pady=(0, 4)
+        title_row = ttk.Frame(right)
+        title_row.grid(row=0, column=0, sticky="ew", pady=(0, 2))
+        title_row.columnconfigure(0, weight=1)
+        ttk.Label(title_row, textvariable=self.game_title_var).grid(row=0, column=0, sticky="w")
+        self.compare_button = ttk.Button(
+            title_row, text=COMPARE_BUTTON_TEXT, command=self.onCompare, state="disabled"
         )
+        self.compare_button.grid(row=0, column=1, sticky="e")
         self.detail_notebook = ttk.Notebook(right)
         self.detail_notebook.grid(row=1, column=0, sticky="nsew")
         self.participants_page = ttk.Frame(self.detail_notebook, padding=(6, 6, 6, 4))
@@ -310,6 +324,29 @@ class HistoryTab:
     def setEnabled(self, enabled: bool) -> None:
         """DB を開けない間は、操作できないようにする。"""
         self.filter_bar.setEnabled(enabled)
+
+    def setFetching(self, fetching: bool) -> None:
+        """同期か、全員の成績の取得をしている間は、「全員の成績を見る」を押せないようにする。"""
+        self._fetching = fetching
+        self._updateCompareButton()
+
+    # ---- 全員の成績 ----
+
+    def _comparableGame(self) -> GameListItem | None:
+        """選んでいる試合が比較できるなら、その試合。"""
+        if self._fetching or self._selected_game_id is None:
+            return None
+        game = self._games.get(self._selected_game_id)
+        return game if game is not None and game.matching_mode in COMPARABLE_MODES else None
+
+    def _updateCompareButton(self) -> None:
+        enabled = self._comparableGame() is not None
+        self.compare_button.configure(state="normal" if enabled else "disabled")
+
+    def onCompare(self) -> None:
+        game = self._comparableGame()
+        if game is not None:
+            self._on_compare(game)
 
     # ---- 表示と絞り込み ----
 
@@ -485,6 +522,7 @@ class HistoryTab:
         if conn is None or game is None:
             return
         self._selected_game_id = game_id
+        self._updateCompareButton()
         tree = self.participant_tree
         tree.delete(*tree.get_children())
         self.game_title_var.set(
@@ -510,6 +548,7 @@ class HistoryTab:
 
     def _clearParticipants(self) -> None:
         self._selected_game_id = None
+        self._updateCompareButton()
         self.participant_tree.delete(*self.participant_tree.get_children())
         self.game_title_var.set(NO_SELECTION_MESSAGE)
         self.participants_info_var.set("")

@@ -288,16 +288,18 @@ class ErApiClient:
             raise ApiResponseError(f"{meta_type} の data が配列ではありません")
         return [row for row in data if isinstance(row, dict)]
 
-    def getGame(self, game_id: int) -> GameRows:
-        """試合の全参加者の行を取得する。成績は取り出さない(他人の行を含むため)。
+    def getGame(self, game_id: int, *, with_stats: bool = False) -> GameRows:
+        """試合の全参加者の行を取得する。
 
+        成績は、ふだんは取り出さない(他人の行を含むため)。with_stats は、1試合の比較
+        (core/game_comparison.py)でだけ True にする。取り出した成績は保存しないこと。
         読めない行は飛ばして数える。1行も読めなければ ApiResponseError。
         """
         body = self._request(f"/v1/games/{int(game_id)}")
         raw_rows = body.get("userGames")
         if not isinstance(raw_rows, list) or not raw_rows:
             raise ApiResponseError(f"試合 {game_id} の userGames がありません")
-        game_rows = parseUserGameRows(raw_rows)
+        game_rows = parseUserGameRows(raw_rows, with_own_stats=with_stats)
         if not game_rows.rows:
             raise ApiResponseError(
                 f"試合 {game_id} の行を1つも読めませんでした({game_rows.first_error})"

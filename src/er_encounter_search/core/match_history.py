@@ -41,7 +41,8 @@ def participantStatus(game: GameListItem, target_modes: Collection[int]) -> str:
     return STATUS_NONE if game.matching_mode in target_modes else STATUS_NOT_TARGET
 
 
-def _sortKey(participant: Participant) -> tuple[bool, int, int, int, str]:
+def participantOrder(participant: Participant) -> tuple[bool, int, int, int, str]:
+    """参加者を並べるときに比べる値。"""
     # 順位がない行は最後。同じ順位の中は、自分、味方、敵の順。順位がない敵は、チームごとにまとめる
     return (
         participant.game_rank is None,
@@ -61,4 +62,4 @@ def listParticipants(
     試合がなければ空のリスト。
     """
     participants = participant_repo.loadParticipants(conn, game_id, account_id=account_id)
-    return sorted(participants, key=_sortKey)
+    return sorted(participants, key=participantOrder)

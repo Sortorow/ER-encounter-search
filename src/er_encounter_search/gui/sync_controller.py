@@ -159,7 +159,7 @@ class SyncController:
             return False
 
         session.config = config
-        rate_limiter = self._rateLimiterFor(config.rate_per_sec)
+        rate_limiter = self.rateLimiterFor(config.rate_per_sec)
         client_factory = self._client_factory
         api_key = key.value
         job = makeSyncJob(
@@ -209,8 +209,11 @@ class SyncController:
             self._root.after_cancel(self._poll_after_id)
             self._poll_after_id = None
 
-    def _rateLimiterFor(self, rate_per_sec: float) -> TokenBucket:
-        """同期をまたいで同じバケットを使う。続けて同期しても、毎秒の上限を超えないように。"""
+    def rateLimiterFor(self, rate_per_sec: float) -> TokenBucket:
+        """同期をまたいで同じバケットを使う。続けて同期しても、毎秒の上限を超えないように。
+
+        1試合の比較(comparison_controller.py)も、これを使う。同時には使わないこと。
+        """
         if self._rate_limiter is None:
             self._rate_limiter = TokenBucket(rate_per_sec=rate_per_sec)
         elif self._rate_limiter.rate_per_sec != rate_per_sec:

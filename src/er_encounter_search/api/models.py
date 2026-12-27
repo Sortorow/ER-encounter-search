@@ -38,8 +38,8 @@ class UserGameRow:
     ml_bot: bool | None = None
     is_ml_bot: bool | None = None
     bot_level: int | None = None
-    # 自分の行の成績(許可リストのキーだけ。PLAN_STATS.md 4.2節)。試合一覧の行でだけ取り出し、
-    # 試合詳細の行(他人の行を含む)では None
+    # 成績(許可リストのキーだけ。PLAN_STATS.md 4.2節)。試合一覧の行(自分の行)と、1試合の比較
+    # (core/game_comparison.py。他人の行を含むので、保存しない)でだけ取り出す。ほかでは None
     own_stats: dict[str, Any] | None = None
 
 
@@ -113,7 +113,7 @@ def _lenientInt(raw: dict[str, Any], key: str) -> int | None:
 def parseUserGameRow(raw: Any, *, with_own_stats: bool = False) -> UserGameRow:
     """`userGames[]` の1要素を UserGameRow に変換する。
 
-    with_own_stats が True なら、成績も取り出す(自分の試合一覧の行のとき)。
+    with_own_stats が True なら、成績も取り出す(UserGameRow.own_stats を参照)。
     """
     if not isinstance(raw, dict):
         raise ApiResponseError("userGames の要素がオブジェクトではありません")

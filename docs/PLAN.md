@@ -272,6 +272,7 @@ ER-encounter-search/
       search_local.py       # プレイヤー検索
       character_match.py    # プレイヤー検索のキャラの欄の候補と、入力との比べ方
       match_history.py      # 試合の履歴の、参加者の状態と並べ方
+      game_comparison.py    # 1試合の、全員の成績の比較(保存しない。PLAN_REFACTORING.md の S4)
       own_stats_view.py     # 1試合の自分の成績とビルドの表示
       build_list.py         # 試合の履歴の「ビルド」の表示の一覧
       stats_local.py        # 成績の集計
@@ -288,6 +289,8 @@ ER-encounter-search/
       history_tab.py        # 「試合の履歴」のタブ
       own_stats_panel.py    # 試合の履歴の「自分の成績」(選んだ試合の数字の表とビルド)
       build_panel.py        # 試合の履歴の「ビルド」の表示
+      comparison_controller.py  # 「全員の成績を見る」の取得(同期と同時には行わない)
+      comparison_window.py  # 全員の成績を比べるウィンドウ
       stats_tab.py          # 「成績」のタブ
       rank_tab.py           # 「ランク」のタブ
       rank_record_panel.py  # 「ランク」のタブの「順位の推移」の表示

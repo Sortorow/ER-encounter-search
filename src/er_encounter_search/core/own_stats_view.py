@@ -62,7 +62,7 @@ def loadNameBook(conn: sqlite3.Connection) -> NameBook:
 # ---- 値の読み取りと書式 ----
 
 
-def _number(value: Any) -> int | float | None:
+def toNumber(value: Any) -> int | float | None:
     """数値(真偽値は除く)なら返す。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -70,13 +70,13 @@ def _number(value: Any) -> int | float | None:
 
 
 def _code(value: Any) -> int | None:
-    number = _number(value)
+    number = toNumber(value)
     return number if isinstance(number, int) else None
 
 
 def formatCount(value: Any) -> str:
     """回数や量。3桁ごとにカンマを入れる。値がなければ「—」。"""
-    number = _number(value)
+    number = toNumber(value)
     if number is None:
         return MISSING
     return f"{round(number):,}"
@@ -84,7 +84,7 @@ def formatCount(value: Any) -> str:
 
 def formatSeconds(value: Any) -> str:
     """秒を「分:秒」にする(1時間を超えても分で数える)。"""
-    number = _number(value)
+    number = toNumber(value)
     if number is None or number < 0:
         return MISSING
     minutes, seconds = divmod(round(number), 60)
@@ -93,7 +93,7 @@ def formatSeconds(value: Any) -> str:
 
 def formatTenths(value: Any) -> str:
     """小数1桁にする(CC の時間の秒など。単位は呼び名の側に書く)。負の値は「—」。"""
-    number = _number(value)
+    number = toNumber(value)
     if number is None or number < 0:
         return MISSING
     return f"{number:,.1f}"
@@ -101,7 +101,7 @@ def formatTenths(value: Any) -> str:
 
 def formatSigned(value: Any) -> str:
     """増減。正なら「+」を付ける。"""
-    number = _number(value)
+    number = toNumber(value)
     if number is None:
         return MISSING
     rounded = round(number)

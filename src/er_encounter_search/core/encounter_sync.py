@@ -92,7 +92,7 @@ def buildParticipants(rows: Iterable[UserGameRow]) -> list[participant_repo.Part
     ]
 
 
-def _isFinished(rows: Iterable[UserGameRow]) -> bool:
+def isFinished(rows: Iterable[UserGameRow]) -> bool:
     """1位のチーム(gameRank == 1 の行)があれば、試合は終わっている。"""
     return any(row.game_rank == 1 for row in rows)
 
@@ -110,7 +110,7 @@ def _processGame(
         raise MyRowNotFoundError(f"試合 {target.game_id} に自分の行がありません")
 
     elapsed = now - datetime.fromisoformat(target.start_dtm)
-    if not _isFinished(rows) and elapsed < PENDING_FALLBACK:
+    if not isFinished(rows) and elapsed < PENDING_FALLBACK:
         # 進行中: 参加者は保存せず、次回の同期で取り直す
         with transaction(conn):
             game_repo.setDetailStatus(conn, target.game_id, game_repo.DETAIL_PENDING)

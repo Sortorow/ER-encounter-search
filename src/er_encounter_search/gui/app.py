@@ -6,6 +6,7 @@
     (API は呼ばない)。試合を開くと、試合の履歴のタブに移る。
   - 試合の履歴(history_tab.py): 自分の試合の一覧と、選んだ試合の参加者と自分の成績。
     「表示」を「ビルド」にすると、試合ごとのビルドを見比べる表になる(build_panel.py)。
+    選んだ試合の全員の成績は、別のウィンドウで比べる(comparison_controller.py)。
   - 成績(stats_tab.py): 切り口(キャラ、時間帯、曜日など)ごとの、自分の順位の集計。
   - ランク(rank_tab.py): Rank の試合の RP の推移のグラフと表。
   - タブの中身は、開いたときと、同期が終わったときに読み直す。開いていないタブは読まない
@@ -68,6 +69,7 @@ from er_encounter_search.display import (
     formatDtm,
     formatElapsed,
 )
+from er_encounter_search.gui.comparison_controller import ComparisonController
 from er_encounter_search.gui.data_session import DataSession
 from er_encounter_search.gui.history_tab import TAB_TITLE as HISTORY_TAB_TITLE
 from er_encounter_search.gui.history_tab import HistoryTab
@@ -161,6 +163,14 @@ class EncounterApp:
             client_factory=client_factory,
             session_factory=session_factory,
         )
+        self.comparison = ComparisonController(
+            root,
+            self.session,
+            client_factory=client_factory,
+            get_rate_limiter=self.sync.rateLimiterFor,
+            set_status=self._setStatus,
+            on_busy_changed=self._setFetching,
+        )
         root.protocol("WM_DELETE_WINDOW", self.onClose)
         self._openAtStartup()
         self.refreshAll()
@@ -253,6 +263,7 @@ class EncounterApp:
             get_account_id=lambda: self.session.account_id,
             get_config=lambda: self.config,
             now=lambda: self._now(),
+            on_compare=lambda game: self.comparison.open(game),
         )
         self.stats_tab = StatsTab(
             self.notebook,
@@ -478,7 +489,7 @@ class EncounterApp:
 
     def openSettings(self) -> None:
         """設定のウィンドウを開く。同期中は開かない(同期は始めたときの設定で動いているため)。"""
-        if self.syncing or self.settings_dialog is not None or self._closing:
+        if self._fetching or self.settings_dialog is not None or self._closing:
             return
         if self.session.open_error is not None or self.data_dir is None:
             self._openDataDirSettings()
@@ -559,6 +570,7 @@ class EncounterApp:
     def _removeAccount(self, account_id: int) -> AccountRemoval:
         """アカウントとその試合を削除し、表示し直す。"""
         removal = self.session.removeAccount(account_id)
+        self.comparison.clear()
         self._setStatus(describeAccountRemoved(removal))
         self.refreshAll()
         return removal
@@ -566,6 +578,7 @@ class EncounterApp:
     def _deleteData(self, deletion_range: DeletionRange) -> DeletionSummary:
         """データを削除し、検索結果などを表示し直す。"""
         summary = self.session.deleteData(deletion_range)
+        self.comparison.clear()
         self._setStatus(describeDeletionResult(summary))
         self.refreshAll()
         return summary
@@ -573,6 +586,7 @@ class EncounterApp:
     def _changeDataDir(self, new_dir: Path, *, move: bool) -> DataDirChange:
         """保存先を変え、新しい保存先の内容で表示し直す。"""
         change = self.session.changeDataDir(new_dir, move=move)
+        self.comparison.clear()
         self._setUsable(True)
         self._setStatus(describeChange(change), error=bool(change.remaining))
         self._showConfigProblems()
@@ -594,9 +608,24 @@ class EncounterApp:
         # テストから、進捗の表示を確かめるために使う
         self.sync.handleMessage(message)
 
+    @property
+    def _fetching(self) -> bool:
+        """API から取得しているか(同期か、全員の成績の取得)。同時に行うのは1つだけ。"""
+        return self.syncing or self.comparison.busy
+
     def _setSyncButtons(self, state: str) -> None:
         self.update_button.configure(state=state)
         self.sync_button.configure(state=state)
+
+    def _setFetching(self, fetching: bool) -> None:
+        """API から取得している間は、ほかの取得と、設定の変更をできないようにする。
+
+        設定を変えられないのは、始めたときの設定で動いているため。
+        """
+        state = "disabled" if fetching else "normal"
+        self._setSyncButtons(state)
+        self.settings_button.configure(state=state)
+        self.history_tab.setFetching(fetching)
 
     def startUpdate(self) -> None:
         """[最新の情報を取得]: 自分の試合一覧の新しい分だけを読む(削除した範囲は取り直さない)。"""
@@ -607,12 +636,10 @@ class EncounterApp:
 
         full=False は「最新の情報を取得」(startUpdate)。
         """
-        if self.settings_dialog is not None or self._closing:
+        if self.settings_dialog is not None or self._closing or self._fetching:
             return
         if self.sync.start(full=full):
-            self._setSyncButtons("disabled")
-            # 同期は始めたときの設定で動くので、終わるまで設定を変えられないようにする
-            self.settings_button.configure(state="disabled")
+            self._setFetching(True)
 
     def cancelSync(self) -> None:
         self.sync.cancel()
@@ -621,8 +648,7 @@ class EncounterApp:
         if self._closing:
             self._destroy()
             return
-        self._setSyncButtons("normal")
-        self.settings_button.configure(state="normal")
+        self._setFetching(False)
         self._setStatus(text, error=error)
         # 同期で増えた分を、検索結果などに反映する
         self.refreshAll()
@@ -650,6 +676,7 @@ class EncounterApp:
         startLogging(None)
         self.search_tab.cancelPending()
         self.sync.stopPolling()
+        self.comparison.stopPolling()
         if self._clock_after_id is not None:
             self.root.after_cancel(self._clock_after_id)
         self.session.close()

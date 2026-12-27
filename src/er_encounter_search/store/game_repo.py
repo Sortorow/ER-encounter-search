@@ -638,6 +638,15 @@ def loadMyNicknames(conn: sqlite3.Connection, game_id: int) -> set[str]:
     return {row["nickname"] for row in rows}
 
 
+def loadMyNickname(conn: sqlite3.Connection, game_id: int, *, account_id: int) -> str | None:
+    """その試合での、そのアカウントの当時の名前。試合がなければ None。"""
+    row = conn.execute(
+        "SELECT nickname FROM account_games WHERE account_id = ? AND game_id = ?",
+        (account_id, game_id),
+    ).fetchone()
+    return row["nickname"] if row is not None else None
+
+
 def setDetailStatus(conn: sqlite3.Connection, game_id: int, status: str) -> None:
     conn.execute("UPDATE games SET detail_status = ? WHERE game_id = ?", (status, game_id))
 
