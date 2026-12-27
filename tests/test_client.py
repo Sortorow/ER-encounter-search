@@ -32,7 +32,7 @@ GAME_RANK = loadFixture("game_rank.json")
 def testGetUserIdSuccessSendsKeyHeaderAndEncodesQuery():
     transport = QueuedTransport([jsonResponse(NICKNAME_OK)])
     client = makeClient(transport)
-    assert client.getUserId("Me 日本語&x") == "anon-user-id-1"
+    assert client.getUserId("Me 日本語&x") == "fake-user-id-1"
     url, headers, timeout = transport.calls[0]
     parts = urlsplit(url)
     assert parts.path == "/v1/user/nickname"

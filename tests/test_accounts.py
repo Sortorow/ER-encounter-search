@@ -58,7 +58,7 @@ from fakes import (
 from game_data import ACCOUNT_ID, addGame, player
 
 SUB_ID = 2
-SUB_NICKNAME = "Player01"  # Rank の試合のチーム2。MyPlayer はチーム5
+SUB_NICKNAME = "Player01"  # Rank の試合のチーム1。MyPlayer はチーム4
 SUB_ONLY_GAME_ID = 5001
 NOW = datetime.fromisoformat("2026-12-20T00:00:00+09:00")
 
@@ -183,8 +183,8 @@ def testBothAccountsSeeTheSharedGameFromTheirOwnSide(server, two_accounts):
     assert result.encounters.total == 3
 
     for account_id, nickname, team in (
-        (ACCOUNT_ID, FIXTURE_MY_NICKNAME, 5),
-        (SUB_ID, SUB_NICKNAME, 2),
+        (ACCOUNT_ID, FIXTURE_MY_NICKNAME, 4),
+        (SUB_ID, SUB_NICKNAME, 1),
     ):
         people = participant_repo.loadParticipants(
             conn, FIXTURE_RANK_GAME_ID, account_id=account_id
@@ -204,11 +204,11 @@ def testSearchCountsTheSharedGameForEachAccount(server, two_accounts):
         found = searchPlayers(conn, name, account_id=account_id, exclude_bots=True, limit=10)
         return [(s.nickname, s.ally_count, s.enemy_count) for s in found if s.nickname == name]
 
-    # Player06 はチーム2。MyPlayer からは敵、2つ目のアカウントからは味方
-    assert search("Player06", ACCOUNT_ID) == [("Player06", 0, 1)]
-    assert search("Player06", SUB_ID) == [("Player06", 1, 0)]
-    assert search("Player06", None) == [("Player06", 1, 1)]
-    details = participant_repo.listEncounters(conn, "Player06", account_id=None, exclude_bots=True)
+    # Player08 はチーム1。MyPlayer からは敵、2つ目のアカウントからは味方
+    assert search("Player08", ACCOUNT_ID) == [("Player08", 0, 1)]
+    assert search("Player08", SUB_ID) == [("Player08", 1, 0)]
+    assert search("Player08", None) == [("Player08", 1, 1)]
+    details = participant_repo.listEncounters(conn, "Player08", account_id=None, exclude_bots=True)
     assert [(d.account_id, d.relation) for d in details] == [(1, "enemy"), (2, "ally")]
     # もう一方の自分のアカウントは、会った人として出る
     assert search(SUB_NICKNAME, ACCOUNT_ID) == [(SUB_NICKNAME, 0, 1)]

@@ -24,20 +24,20 @@ from fakes import (
 
 # tests/fixtures/l10n_sample.txt に入っているキャラクター名
 SAMPLE_NAMES = {
-    0: "ランダム",
-    1: "ジャッキー",
-    11: "雪",
-    18: "彰一",
-    19: "エマ",
-    30: "Eleven",
-    31: "莉央",
-    88: "ビヒョン",
-    92: "メイサ",
-    9998: "Dr. ハナ",
-    9999: "Dr. ナジャ",
+    0: "テストキャラ0",
+    1: "テストキャラ1",
+    11: "テストキャラ11",
+    18: "テストキャラ18",
+    19: "テストキャラ19",
+    30: "TestChara30",
+    31: "テストキャラ31",
+    88: "テストキャラ88",
+    92: "テストキャラ92",
+    9998: "Dr. テスト1",
+    9999: "Dr. テスト2",
 }
 # tests/fixtures/l10n_sample.txt に入っているアイテム名
-SAMPLE_ITEMS = {101101: "はさみ"}
+SAMPLE_ITEMS = {101101: "テスト武器"}
 SAMPLE_COUNTS = {
     name_repo.KIND_CHARACTER: len(SAMPLE_NAMES),
     name_repo.KIND_ITEM: len(SAMPLE_ITEMS),
@@ -52,8 +52,8 @@ TACTICAL_REQUESTS = [
 ]
 
 
-def testParseSampleFromRealData():
-    # 番号のない `Character/Name┃実験名`、ほかのキー、最後の `--xxxxxxxxxx--` は対象外。
+def testParseSample():
+    # 番号のない `Character/Name┃テスト見出し`、ほかのキー、最後の `--xxxxxxxxxx--` は対象外。
     # スキルの名前は、テスト用に足した偽の行。戦術スキルは言語データだけでは決まらないので入れない
     names = cn.parseGameNames(loadL10nSample().decode("utf-8"))
     assert names == {

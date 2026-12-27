@@ -125,7 +125,7 @@ def makeClient(transport: Any, clock: FakeClock | None = None) -> ErApiClient:
 
 
 def makeGameRow(game_id: int, **overrides: Any) -> dict[str, Any]:
-    """匿名化したフィクスチャの1行を元に、試合の行(生の JSON 形式)を作る。"""
+    """フィクスチャの1行を元に、試合の行(生の JSON 形式)を作る。"""
     template = loadFixture("user_games_page1.json")["userGames"][0]
     row = copy.deepcopy(template)
     row["gameId"] = game_id

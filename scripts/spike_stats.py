@@ -77,7 +77,6 @@ SEPARATOR = "┃"
 # 他人の名前や識別子が入りうるキー。値は出さない
 SENSITIVE_KEY_PATTERN = re.compile(r"killer|usernum|userid", re.IGNORECASE)
 # 値を出さないキー。gameId があれば、その試合の参加者全員を API で引けるため
-# (フィクスチャでも置き換えている。tests/fixtures/README.md)
 HIDDEN_KEYS = frozenset({"gameId"})
 DIGITS_PATTERN = re.compile(r"-?[0-9]+")
 # 中身の形を確かめる文字列のキーと、比べる回数のキー(docs/PLAN_STATS.md 9章)

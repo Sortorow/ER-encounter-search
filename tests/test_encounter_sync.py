@@ -23,8 +23,8 @@ from game_data import ACCOUNT_ID, loadOthers
 
 MY_NICKNAME = "MyPlayer"
 TARGET_MODES = (2, 3)
-RANK_GAME_ID = 1003  # 2026-12-07 の Rank(24人)。自分はチーム5
-NORMAL_GAME_ID = 1020  # 2026-12-12 の Normal(21人)。自分はチーム3
+RANK_GAME_ID = 1003  # 2026-12-08 の Rank(24人)。自分はチーム4
+NORMAL_GAME_ID = 1020  # 2026-12-13 の Normal(21人)。自分はチーム7
 RANK_ROWS = loadFixture("game_rank.json")["userGames"]
 NORMAL_ROWS = loadFixture("game_normal.json")["userGames"]
 LIST_ROWS = [
@@ -92,14 +92,14 @@ def testAlliesAndEnemiesAreStoredAndSelfIsExcluded(conn):
     assert len(rank) == 23
     assert MY_NICKNAME not in rank
     assert {name for name, row in rank.items() if row["relation"] == "ally"} == {
-        "Player09",
-        "Player22",
+        "Player11",
+        "Player19",
     }
     normal = encountersOf(conn, NORMAL_GAME_ID)
     assert len(normal) == 20
     assert {name for name, row in normal.items() if row["relation"] == "ally"} == {
-        "Player25",
-        "Player33",
+        "Player35",
+        "Player42",
     }
     assert statusOf(conn, RANK_GAME_ID) == ("complete", 0)
     assert statusOf(conn, NORMAL_GAME_ID) == ("complete", 0)
@@ -140,7 +140,7 @@ def testParticipantColumnsAndBotValuesAreStored(conn):
 def testRowsWithTheSameNicknameAreAllKept(conn):
     rows = copy.deepcopy(RANK_ROWS)
     duplicate = copy.deepcopy(next(row for row in rows if row["nickname"] == "Player01"))
-    duplicate["teamNumber"] = 5  # 2つ目の行は自分のチームにしておく
+    duplicate["teamNumber"] = 4  # 2つ目の行は自分のチームにしておく
     rows.append(duplicate)
     insertMyGames(conn, [RANK_GAME_ID])
     runSync(conn, FakeErServer({}, game_details={RANK_GAME_ID: rows}))
@@ -212,7 +212,7 @@ def testCancelBetweenGamesAndResume(conn):
     first = runSync(conn, server, should_cancel=lambda: next(answers))
     assert first.cancelled
     assert (first.total, first.completed) == (2, 1)
-    # 古い順に処理するので、Rank(12/07)が先
+    # 古い順に処理するので、Rank(12/08)が先
     assert server.requestedGameIds() == [RANK_GAME_ID]
     assert statusOf(conn, NORMAL_GAME_ID) == ("none", 0)
 

@@ -34,11 +34,11 @@ def testParseUserGameRowFromFixture():
     assert row.nickname == "MyPlayer"
     assert row.matching_mode == 2
     assert row.matching_team_mode == 3
-    assert row.team_number == 3
-    assert row.game_rank == 5
+    assert row.team_number == 7
+    assert row.game_rank == 3
     assert row.pre_made == 1
     # 実際の表記(+0900、秒未満3桁)から正規化される
-    assert row.start_dtm == "2026-12-12T17:22:02+09:00"
+    assert row.start_dtm == "2026-12-13T16:30:20+09:00"
 
 
 @pytest.mark.parametrize(

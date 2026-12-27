@@ -1,16 +1,16 @@
-ItemType/EMOTION/Name┃エモート
-Emotion_Seres01_NP┃セレス 褒めていただいても？
-Character/Name┃実験名
-Item/Name/101101┃はさみ
-Character/Name/0┃ランダム
-Character/Name/1┃ジャッキー
-Character/Name/11┃雪
-Character/Name/18┃彰一
-Character/Name/19┃エマ
-Character/Name/30┃Eleven
-Character/Name/31┃莉央
-Character/Name/88┃ビヒョン
-Character/Name/92┃メイサ
-Character/Name/9998┃Dr. ハナ
-Character/Name/9999┃Dr. ナジャ
+ItemType/TEST/Name┃テスト分類
+Emotion_Test01_NP┃テスト用の文 です？
+Character/Name┃テスト見出し
+Item/Name/101101┃テスト武器
+Character/Name/0┃テストキャラ0
+Character/Name/1┃テストキャラ1
+Character/Name/11┃テストキャラ11
+Character/Name/18┃テストキャラ18
+Character/Name/19┃テストキャラ19
+Character/Name/30┃TestChara30
+Character/Name/31┃テストキャラ31
+Character/Name/88┃テストキャラ88
+Character/Name/92┃テストキャラ92
+Character/Name/9998┃Dr. テスト1
+Character/Name/9999┃Dr. テスト2
 --xxxxxxxxxx--

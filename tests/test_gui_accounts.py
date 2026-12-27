@@ -260,7 +260,7 @@ def testLastSyncFollowsTheAccountAndWarningCoversAll(two):
 
 def testSearchCoversAllAccountsUnlessLimited(two):
     tab = two.app.search_tab
-    tab.query_var.set("Player06")
+    tab.query_var.set("Player08")
     tab.runSearch()
     # MyPlayer からは敵、もう1つのアカウントからは味方
     assert tab.summary_tree.item("0", "values")[1:3] == ("1", "1")
@@ -290,7 +290,7 @@ def testCharacterSuggestionsFollowTheAccount(two):
 def testOpeningAnotherAccountsGameSwitchesTheAccount(two):
     app = two.app
     tab = app.search_tab
-    tab.query_var.set("Player06")
+    tab.query_var.set("Player08")
     tab.runSearch()
     tab.detail_tree.selection_set("1")  # 2つ目のアカウントから見た行
     tab.onDetailActivate()

@@ -272,12 +272,12 @@ def testSyncThenSearchShowsGamesWithCharacterNames(configured, tk_root):
     assert app.search_tab.result_var.get() == EMPTY_QUERY_MESSAGE
 
     # 1人だけ見つかったときは、その人を選んで試合の一覧を出す
-    harness.search("player09")
+    harness.search("player11")
     assert app.search_tab.result_var.get() == "1 人(bot を除く。完全一致の名前が先頭)"
-    assert harness.summaryRows() == [("Player09", "1", "0", "2026-12-07 20:17")]
-    assert app.search_tab.detail_title_var.get() == "Player09 と同じだった試合(1 件、新しい順)"
+    assert harness.summaryRows() == [("Player11", "1", "0", "2026-12-08 21:00")]
+    assert app.search_tab.detail_title_var.get() == "Player11 と同じだった試合(1 件、新しい順)"
     assert harness.detailRows() == [
-        ("2026-12-07 20:17", "Rank", "味方", "ビヒョン", "#5", "#5", "ソロ")
+        ("2026-12-08 21:00", "Rank", "味方", "テストキャラ88", "#6", "#6", "ソロ")
     ]
 
     # キーの値は、画面のどこにも出さない
@@ -338,8 +338,8 @@ def testSearchWorksDuringSyncAndCancelStopsIt(configured, tk_root):
     assert app.syncing
 
     # 同期中でも、画面は固まらずに検索できる
-    harness.search("player09")
-    assert harness.summaryRows()[0][0] == "Player09"
+    harness.search("player11")
+    assert harness.summaryRows()[0][0] == "Player11"
     assert harness.detailRows() != []
 
     app.cancelSync()
@@ -562,7 +562,7 @@ def testCharacterNamesFailureIsShownAfterSync(configured, tk_root):
     assert harness.app.search_tab.names_hint_var.get() == NAMES_MISSING_MESSAGE
 
     # 名前がないキャラクターは、番号で表示する
-    harness.search("player09")
+    harness.search("player11")
     assert harness.detailRows()[0][3] == "88"
 
 
@@ -766,7 +766,7 @@ def testStaleSyncWarningDisappearsAfterSync(configured, tk_root):
 
 # ---- データの削除(設定のウィンドウ) ----
 
-# フィクスチャの試合は 2026-12-07〜12。「今」を固定して、日数の範囲が日付で変わらないようにする
+# フィクスチャの試合は 2026-12-08〜13。「今」を固定して、日数の範囲が日付で変わらないようにする
 FIXED_NOW = datetime.fromisoformat("2026-12-15T12:00:00+09:00")
 
 
@@ -785,8 +785,8 @@ class ConfirmRecorder:
 def syncedHarness(tk_root, confirm: ConfirmRecorder) -> Harness:
     harness = Harness(tk_root, makeFixtureServer(), now=lambda: FIXED_NOW, confirm=confirm)
     harness.syncToEnd()
-    harness.search("player09")
-    assert harness.summaryRows()[0][0] == "Player09"
+    harness.search("player11")
+    assert harness.summaryRows()[0][0] == "Player11"
     return harness
 
 

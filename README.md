@@ -181,7 +181,7 @@ python -m venv .venv
 
 ## 開発
 
-- テスト: `.venv\Scripts\python -m pytest`(実際の API は呼びません。偽のサーバーと、匿名化したデータ `tests/fixtures/` を使います)
+- テスト: `.venv\Scripts\python -m pytest`(実際の API は呼びません。偽のサーバーと、手で作った偽のデータ `tests/fixtures/` を使います)
 - ライセンスの画面に出す文(`src/er_encounter_search/license_texts/`)は、`.venv\Scripts\python scripts\collect_licenses.py` で集め直します。ライブラリや Python を更新して文が変わると、テストが失敗して知らせます。
 - 静的解析と整形: `.venv\Scripts\ruff check .`、`.venv\Scripts\ruff format .`
 - 型検査: `.venv\Scripts\mypy`
@@ -195,8 +195,6 @@ python -m venv .venv
 ## ライセンス
 
 [MIT License](LICENSE) です。
-
-ただし、`tests/fixtures/` のデータは MIT License の対象外です。これは Eternal Return の Open API の応答を匿名化したものと、ゲームの言語データの一部(`l10n_sample.txt`)で、権利はゲームの運営元にあります。
 
 このツールで API を使うときは、各自のキーで、Open API の利用条件に従ってください。
 

@@ -240,7 +240,7 @@ def testSyncContinuesWhenCharacterNamesFail(fake_server, capsys):
     assert "延べ 43 人" in output
 
     # 検索では番号で表示し、sync で名前を取得できることを案内する
-    assert cli.main(["search", "player09"]) == cli.EXIT_OK
+    assert cli.main(["search", "player11"]) == cli.EXIT_OK
     output = capsys.readouterr().out
     game_line = next(line for line in output.splitlines() if "Rank" in line)
     assert game_line.split()[4] == "88"
@@ -306,20 +306,20 @@ def synced_server(fake_server, monkeypatch, capsys):
 
 
 def testSearchSinglePlayerShowsGames(synced_server, capsys):
-    assert cli.main(["search", "player09"]) == cli.EXIT_OK
+    assert cli.main(["search", "player11"]) == cli.EXIT_OK
     output = capsys.readouterr().out
     assert "1 人見つかりました" in output
-    assert "Player09" in output
-    # 1人だけなので、試合の一覧も出る(Rank の試合で味方、相手も自分も5位)
-    assert "Player09 と同じだった試合(1 件、新しい順)" in output
+    assert "Player11" in output
+    # 1人だけなので、試合の一覧も出る(Rank の試合で味方、相手も自分も6位)
+    assert "Player11 と同じだった試合(1 件、新しい順)" in output
     # 日時は要約の表にも出るので、モード名で試合の行を探す
     game_line = next(line for line in output.splitlines() if "Rank" in line)
     cells = game_line.split()
-    assert cells[:2] == ["2026-12-07", "20:17"]
+    assert cells[:2] == ["2026-12-08", "21:00"]
     assert [cells[2], cells[3]] == ["Rank", "味方"]
     # キャラクター番号 88 は、名前で表示する
-    assert cells[4] == "ビヒョン"
-    assert cells[5:] == ["#5", "#5", "ソロ"]
+    assert cells[4] == "テストキャラ88"
+    assert cells[5:] == ["#6", "#6", "ソロ"]
     # 見出しに「相手の」は付けず、凡例で各列を説明する
     assert "参加形態" in output
     assert "相手の" not in output
@@ -357,11 +357,11 @@ def setLastSyncDaysAgo(days: int) -> None:
 
 def testSearchWarnsWhenLastSyncIsOverEightyDaysAgo(synced_server, capsys):
     # sync の直後なので警告は出ない
-    assert cli.main(["search", "player09"]) == cli.EXIT_OK
+    assert cli.main(["search", "player11"]) == cli.EXIT_OK
     assert "注意" not in capsys.readouterr().out
 
     setLastSyncDaysAgo(85)
-    assert cli.main(["search", "player09"]) == cli.EXIT_OK
+    assert cli.main(["search", "player11"]) == cli.EXIT_OK
     output = capsys.readouterr().out
     assert output.startswith("注意: 最終同期から80日を超えました。")
     assert "python -m er_encounter_search update" in output.splitlines()[0]
@@ -420,9 +420,9 @@ def testSearchExcludesBotsUnlessIncluded(fake_server, monkeypatch, capsys):
     cli.main(["search", "Player01", "--include-bots"])
     output = capsys.readouterr().out
     assert "1 人見つかりました(bot を含めています" in output
-    # Player01 はチーム2(6位)の敵。bot なのでパーティは「-」
+    # Player01 はチーム1(5位)の敵。bot なのでパーティは「-」
     game_line = next(line for line in output.splitlines() if "Rank" in line)
-    assert game_line.split()[3:] == ["敵", game_line.split()[4], "#6", "#5", "-"]
+    assert game_line.split()[3:] == ["敵", game_line.split()[4], "#5", "#6", "-"]
 
     cli.main(["config", "--exclude-bots", "off"])
     capsys.readouterr()
@@ -449,7 +449,7 @@ def testGuiCommandIsListedInHelp(capsys):
 
 # ---- データの削除(delete-data) ----
 
-# 削除の範囲を決める「今」。フィクスチャの試合は 2026-12-07〜12 なので、5日より前は 12-07 の3試合
+# 削除の範囲を決める「今」。フィクスチャの試合は 2026-12-08〜13 なので、5日より前は 12-08 の3試合
 FIXED_NOW = datetime.fromisoformat("2026-12-15T12:00:00+09:00")
 
 
@@ -492,13 +492,13 @@ def testDeleteDataOlderThanDays(synced_server, fixed_now, capsys):
     rank_encounters = countRows(f"{OTHERS_QUERY} WHERE p.game_id = {RANK_GAME_ID}")
     assert cli.main(["delete-data", "--older-than-days", "5", "--yes"]) == cli.EXIT_OK
     output = capsys.readouterr().out
-    # 2026-12-10 12:00 より前は、12-07 の Rank の3試合(詳細があるのは 1003 だけ)
+    # 2026-12-10 12:00 より前は、12-08 の Rank の3試合(詳細があるのは 1003 だけ)
     assert f"試合 3 件と、その参加者 延べ {rank_encounters} 人を削除しました" in output
     assert countRows("SELECT COUNT(*) FROM games") == 17
     assert countRows(OTHERS_QUERY) == 43 - rank_encounters
 
-    # Rank の試合だけにいた Player09 は、検索にも出ない
-    assert cli.main(["search", "player09"]) == cli.EXIT_OK
+    # Rank の試合だけにいた Player11 は、検索にも出ない
+    assert cli.main(["search", "player11"]) == cli.EXIT_OK
     assert "見つかりませんでした" in capsys.readouterr().out
     # 検索では API を呼ばない
     assert synced_server.requests == []
@@ -741,10 +741,10 @@ def testMissingAccountIsReportedAndTheRestIsSynced(fake_server, capsys, command)
 
 def testSearchShowsTheAccountOnlyWithTwoAccounts(synced_server, capsys):
     capsys.readouterr()
-    cli.main(["search", "player09"])
+    cli.main(["search", "player11"])
     assert "アカウント" not in capsys.readouterr().out
     cli.main(["account", "--add", "MySub"])
     capsys.readouterr()
-    cli.main(["search", "player09"])
+    cli.main(["search", "player11"])
     output = capsys.readouterr().out
     assert "アカウント" in output and MY_NICKNAME in output

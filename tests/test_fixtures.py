@@ -1,8 +1,9 @@
-"""匿名化したフィクスチャが、フェーズ0で確かめた API の性質を保っているかを調べる。
+"""手で作った偽のフィクスチャが、フェーズ0で確かめた API の性質を保っているかを調べる。
 
-フィクスチャを作り直したときに、後のテストの前提が崩れていないことを確かめるためのテスト。
+フィクスチャを直したときに、後のテストの前提が崩れていないことを確かめるためのテスト。
 """
 
+import re
 from collections import defaultdict
 from datetime import datetime
 
@@ -15,8 +16,7 @@ MY_NICKNAME = "MyPlayer"
 GAME_FIXTURES = ("game_rank.json", "game_normal.json")
 PAGE_FIXTURES = ("user_games_page1.json", "user_games_page2.json")
 
-# scripts/anonymize_fixture.py の KEEP_ROW_KEYS と同じ。フィールドを増やすときは、
-# 他人の名前が入らないかを確かめてから、両方を直す。
+# フィクスチャに置いてよいキー。実際の応答を貼り付けたときに気付けるように、限っておく
 ALLOWED_ROW_KEYS = {
     "gameId",
     "nickname",
@@ -46,6 +46,12 @@ def testRowsParseAndKeepOnlyAllowedKeys(name):
     for raw in gameRows(name):
         assert set(raw) <= ALLOWED_ROW_KEYS
         parseUserGameRow(raw)
+
+
+@pytest.mark.parametrize("name", PAGE_FIXTURES + GAME_FIXTURES)
+def testNicknamesAreFake(name):
+    for row in gameRows(name):
+        assert re.fullmatch(rf"{MY_NICKNAME}|Player\d{{2}}", row["nickname"])
 
 
 def testPagesAreNewestFirstAndHoldOnlyMyRows():
