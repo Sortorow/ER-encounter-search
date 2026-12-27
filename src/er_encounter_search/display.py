@@ -1,5 +1,6 @@
 """表示用の整形(CLI と GUI で共通)。docs/PLAN.md 3章・4.3節。"""
 
+import re
 from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 
@@ -22,6 +23,7 @@ from er_encounter_search.domain import (
 )
 from er_encounter_search.store.account_repo import Account
 from er_encounter_search.store.game_repo import GameListItem
+from er_encounter_search.store.rank_repo import RankRecord
 
 RELATION_LABELS = {RELATION_SELF: "自分", RELATION_ALLY: "味方", RELATION_ENEMY: "敵"}
 
@@ -51,6 +53,36 @@ ENCOUNTER_LEGEND_LINES = [
 def formatDtm(value: str) -> str:
     """保存した日時(オフセット付き)を、そのオフセットのまま「年-月-日 時:分」で表示する。"""
     return datetime.fromisoformat(value).strftime("%Y-%m-%d %H:%M")
+
+
+def formatRecordDtm(record: RankRecord) -> str:
+    """順位を記録した日時。終わったシーズンの最後の順位は「2026-11-12 シーズン終了時」。"""
+    if record.is_final:
+        return f"{datetime.fromisoformat(record.taken_at):%Y-%m-%d} シーズン終了時"
+    return formatDtm(record.taken_at)
+
+
+# API のシーズンの名前(「Season22」「Pre-Season22」「Pre-season 2」など)
+_SEASON_NAME = re.compile(r"(pre-)?season\s*([0-9]+)", re.IGNORECASE)
+# 正式サービスになってからの番号は、API の番号からこの数を引いたもの(Season10 が「シーズン1」)
+_SEASON_NUMBER_OFFSET = 9
+
+
+def formatSeason(name: str) -> str:
+    """シーズンの、ゲーム内と同じ名前(「シーズン13」、プレシーズンは「シーズン13 プレ」)。
+
+    正式サービスの前のシーズンと、想定と違う形の名前は、API の名前のまま返す。
+    """
+    match = _SEASON_NAME.fullmatch(name)
+    number = int(match.group(2)) - _SEASON_NUMBER_OFFSET if match is not None else 0
+    if match is None or number < 1:
+        return name
+    return f"シーズン{number}{' プレ' if match.group(1) else ''}"
+
+
+def formatPlace(rank: int) -> str:
+    """ランクの、全体での順位(試合の中の順位は formatRank)。"""
+    return f"{rank:,}位"
 
 
 def formatLastSync(value: str | None) -> str:
@@ -140,7 +172,7 @@ def describeAccountRemoval(removal: AccountRemoval) -> str:
     else:
         lines = [
             f"「{name}」と、その試合 {removal.game_count} 件を削除します。"
-            "自分の成績と参加者も消えます。元に戻せません。"
+            "自分の成績、順位の記録、参加者も消えます。元に戻せません。"
         ]
     if removal.shared_count:
         lines.append(
@@ -215,7 +247,8 @@ def describeDeletionTarget(summary: DeletionSummary) -> str:
         games = f"すべての試合 {summary.game_count} 件"
     else:
         games = f"{formatDtm(summary.cutoff)} より前の試合 {summary.game_count} 件"
-    return f"{games}(参加者 延べ {summary.encounter_count} 人)"
+    ranks = f"と、順位の記録 {summary.rank_record_count} 件" if summary.rank_record_count else ""
+    return f"{games}(参加者 延べ {summary.encounter_count} 人){ranks}"
 
 
 def describeDeletionConfirmation(summary: DeletionSummary) -> str:
@@ -224,7 +257,9 @@ def describeDeletionConfirmation(summary: DeletionSummary) -> str:
         f"{describeDeletionTarget(summary)}を削除します。試合ごとの自分の成績も消えます。元に戻せません。"
     ]
     recoverable = summary.game_count - summary.unrecoverable_count
-    if summary.unrecoverable_count == 0:
+    if summary.game_count == 0:
+        pass  # 順位の記録だけを消す
+    elif summary.unrecoverable_count == 0:
         lines.append(f"直近{API_HISTORY_DAYS}日の試合なので、「同期」を押すと取り直せます。")
     elif recoverable == 0:
         lines.append(f"どれも{API_HISTORY_DAYS}日より前の試合なので、同期しても戻りません。")
@@ -233,6 +268,8 @@ def describeDeletionConfirmation(summary: DeletionSummary) -> str:
             f"このうち {summary.unrecoverable_count} 件は{API_HISTORY_DAYS}日より前の試合なので、"
             f"同期しても戻りません(残りの {recoverable} 件は「同期」で取り直せます)。"
         )
+    if summary.rank_record_count:
+        lines.append("順位の記録は、同期しても戻りません。")
     lines.append("「最新の情報を取得」では、削除した試合は取り直しません。")
     if summary.has_backup:
         lines.append(BACKUP_REMOVAL_NOTE)
@@ -241,9 +278,10 @@ def describeDeletionConfirmation(summary: DeletionSummary) -> str:
 
 def describeDeletionResult(summary: DeletionSummary) -> str:
     """削除した後の文。"""
-    if summary.game_count == 0:
+    if summary.is_empty:
         return "削除する試合はありませんでした"
+    ranks = f"、順位の記録 {summary.rank_record_count} 件" if summary.rank_record_count else ""
     return (
-        f"試合 {summary.game_count} 件と、その参加者 延べ {summary.encounter_count} 人を"
+        f"試合 {summary.game_count} 件と、その参加者 延べ {summary.encounter_count} 人{ranks}を"
         "削除しました"
     )

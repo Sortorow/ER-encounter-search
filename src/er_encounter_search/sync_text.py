@@ -19,6 +19,7 @@ from er_encounter_search.core.encounter_sync import (
 )
 from er_encounter_search.core.game_names import NAMES_UPDATED
 from er_encounter_search.core.my_games_sync import MyGamesProgress, MyGamesSyncResult
+from er_encounter_search.core.rank_records import RANK_FAILED, RankOutcome
 from er_encounter_search.core.sync_all import (
     STEP_COUNT,
     STEP_ENCOUNTERS,
@@ -27,6 +28,7 @@ from er_encounter_search.core.sync_all import (
     AccountNotFound,
     AccountSyncStarted,
     GameNamesOutcome,
+    SeasonsFailed,
     SyncAllResult,
     SyncStepStarted,
     describeUnreadable,
@@ -83,6 +85,14 @@ def stepLines(step: SyncStepStarted) -> list[str]:
 def gameNamesLines(outcome: GameNamesOutcome) -> list[str]:
     # 失敗は警告として、手順の中の行と同じく字下げする
     return [f"  {outcome.describe()}" if outcome.has_warning else outcome.describe()]
+
+
+def seasonsFailedLines(event: SeasonsFailed) -> list[str]:
+    return [f"  {event.describe()}"]
+
+
+def rankLines(outcome: RankOutcome) -> list[str]:
+    return [f"  {outcome.describe()}"]
 
 
 def accountStartedLines(account: AccountSyncStarted) -> list[str]:
@@ -153,7 +163,7 @@ def _unreadableLines(games: int, participants: int) -> list[str]:
 # full は core/sync_all.py の syncAll と同じ(True なら「同期」、False なら「最新の情報を取得」)
 
 STEP_LABELS = {
-    STEP_GAME_NAMES: "名前(キャラクター、アイテムなど)を確認しています",
+    STEP_GAME_NAMES: "名前(キャラクター、アイテムなど)とシーズンを確認しています",
     STEP_ENCOUNTERS: "試合詳細を取得しています",
 }
 # 手順2は、押したボタンで読み方が違う({全体か: 文})
@@ -214,6 +224,13 @@ def gameNamesNote(outcome: GameNamesOutcome) -> str | None:
     if outcome.has_warning or outcome.status == NAMES_UPDATED:
         return outcome.describe()
     return None
+
+
+def rankNote(outcome: RankOutcome) -> str | None:
+    """最後の結果に添える、順位の記録の結果。失敗したときだけ知らせる。"""
+    if outcome.status != RANK_FAILED:
+        return None
+    return f"「{outcome.nickname}」の{outcome.describe()}"
 
 
 def failedStatus(message: str, full: bool) -> str:

@@ -1,7 +1,8 @@
 """データの削除(方式A の A6。任意の機能)。docs/PLAN.md 13章。
 
 - 消すのは、自分の試合一覧の行と、その試合の参加者(外部キーの ON DELETE CASCADE で一緒に消える)。
-  名前の辞書(キャラクター名など)、最終同期の日時、設定は残す。
+  順位の記録(rank_records)も、同じ範囲を消す。名前の辞書(キャラクター名など)、シーズンの期間、
+  最終同期の日時、設定は残す。
 - 範囲は「N 日より前の試合」か「すべての試合」。試合の開始日時で判定する。すべてのアカウントの試合が
   対象(1つのアカウントだけを消すのは、core/accounts.py の removeAccount)。
 - 削除した範囲(この日時より前)を accounts の deleted_before に記録する。
@@ -21,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from er_encounter_search.domain import API_HISTORY_DAYS
-from er_encounter_search.store import account_repo, game_repo
+from er_encounter_search.store import account_repo, game_repo, rank_repo
 from er_encounter_search.store.db import compactDb, findBackup, transaction
 from er_encounter_search.store.game_filter import GameFilter
 
@@ -65,6 +66,11 @@ class DeletionSummary:
     player_count: int  # 異なるニックネームの数
     unrecoverable_count: int  # 直近90日より前の試合の数(同期しても戻らない)
     has_backup: bool = False  # 形を新しくする前の DB の控えがあるか(一緒に消す)
+    rank_record_count: int = 0  # 順位の記録の数(同期しても戻らない)
+
+    @property
+    def is_empty(self) -> bool:
+        return self.game_count == 0 and self.rank_record_count == 0
 
 
 def parseOlderThanDays(text: str) -> DeletionRange:
@@ -85,10 +91,9 @@ def previewDeletion(
 ) -> DeletionSummary:
     """削除の対象を数える(何も消さない)。"""
     cutoff = deletion_range.cutoff(now)
+    game_filter = deletion_range.toFilter(now)
     history_start = now - timedelta(days=API_HISTORY_DAYS)
-    summary = game_repo.summarizeGames(
-        conn, deletion_range.toFilter(now), older_than=_toIso(history_start)
-    )
+    summary = game_repo.summarizeGames(conn, game_filter, older_than=_toIso(history_start))
     return DeletionSummary(
         deletion_range=deletion_range,
         cutoff=_toIso(cutoff),
@@ -97,19 +102,20 @@ def previewDeletion(
         player_count=summary.player_count,
         unrecoverable_count=summary.older_than_count,
         has_backup=findBackup(conn) is not None,
+        rank_record_count=rank_repo.countRankRecords(conn, until=game_filter.until),
     )
 
 
 def deleteData(
     conn: sqlite3.Connection, deletion_range: DeletionRange, now: datetime
 ) -> DeletionSummary:
-    """範囲の試合とその参加者を消し、削除した範囲を記録してから、DB を詰め直す。
+    """範囲の試合とその参加者、順位の記録を消し、削除した範囲を記録してから、DB を詰め直す。
 
     対象が0件なら何もしない。戻り値は、消した件数。
     呼び出し側で同期のロックを取っておくこと。
     """
     summary = previewDeletion(conn, deletion_range, now)
-    if summary.game_count == 0:
+    if summary.is_empty:
         return summary
     # 先に消す。控えだけが残ると、名前が消えていないことに気づけない
     backup_path = findBackup(conn)
@@ -118,7 +124,9 @@ def deleteData(
     with transaction(conn):
         # 数えてから消すまでの間に、ほかの接続が書き込まないように、同じトランザクションで数え直す
         summary = previewDeletion(conn, deletion_range, now)
-        game_repo.deleteMyGames(conn, deletion_range.toFilter(now))
+        game_filter = deletion_range.toFilter(now)
+        game_repo.deleteMyGames(conn, game_filter)
+        rank_repo.deleteRankRecords(conn, until=game_filter.until)
         cutoff = datetime.fromisoformat(summary.cutoff)
         for account in account_repo.listAccounts(conn):
             current = account.deleted_before

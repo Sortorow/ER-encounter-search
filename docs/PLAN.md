@@ -258,6 +258,8 @@ ER-encounter-search/
       game_repo.py          # 自分の試合(games と account_games)と、自分の成績(account_game_stats)の読み書き
       participant_repo.py   # 参加者(participants と participant_names)の読み書き。プレイヤー検索のクエリもここ
       name_repo.py          # 名前の辞書(game_names)の読み書き
+      season_repo.py        # シーズンの期間(seasons)の読み書き
+      rank_repo.py          # 順位の記録(rank_records)の読み書き
       meta_repo.py          # meta(名前と値の組)の読み書き
       sync_lock.py          # 同期を同時に1つに限るロック(DB の横のファイルを OS でロックする)。データの削除と保存先の変更も使う
     core/
@@ -274,6 +276,8 @@ ER-encounter-search/
       build_list.py         # 試合の履歴の「ビルド」の表示の一覧
       stats_local.py        # 成績の集計
       rp_history.py         # RP の推移
+      seasons.py            # シーズンの期間の取得(PLAN_STATS.md 5.1節)
+      rank_records.py       # 順位の記録と推移(PLAN_STATS.md 5.2節)
       data_deletion.py      # データの削除(N 日より前、またはすべての試合と、その参加者)
       data_move.py          # 保存先を変えるときの、設定ファイルと DB の移動
     gui/
@@ -286,7 +290,8 @@ ER-encounter-search/
       build_panel.py        # 試合の履歴の「ビルド」の表示
       stats_tab.py          # 「成績」のタブ
       rank_tab.py           # 「ランク」のタブ
-      rp_chart.py           # RP の推移のグラフ(Canvas に描く)
+      rank_record_panel.py  # 「ランク」のタブの「順位の推移」の表示
+      line_chart.py         # RP と順位の推移のグラフ(Canvas に描く)
       sync_worker.py        # 同期のスレッド(Tk に依存しない)
       settings_dialog.py    # 設定のウィンドウ。下の4つの欄を3つのタブに並べ、設定を保存する
       settings_accounts.py  # 設定の「アカウント」の欄と、名前を入れるウィンドウ

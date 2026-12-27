@@ -140,7 +140,7 @@ class DeletionSection:
             self._showTarget(f"対象を数えられませんでした: {error}", can_delete=False, error=True)
             return
         self._showTarget(
-            f"対象: {describeDeletionTarget(summary)}", can_delete=summary.game_count > 0
+            f"対象: {describeDeletionTarget(summary)}", can_delete=not summary.is_empty
         )
 
     def deleteSelected(self) -> None:
@@ -154,7 +154,7 @@ class DeletionSection:
         except sqlite3.Error as error:
             self._showMessage(f"対象を数えられませんでした: {error}", error=True)
             return
-        if summary.game_count == 0:
+        if summary.is_empty:
             self._showMessage("削除する試合はありません")
             self.refreshPreview()
             return

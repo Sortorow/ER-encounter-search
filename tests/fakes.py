@@ -24,8 +24,23 @@ def loadFixture(relative_path: str) -> dict[str, Any]:
 # 言語データのサンプルに足す、偽のスキルの名前。戦術スキルの名前を求めるのに使う
 # (FAKE_GAME_DATA の skillCode の下3桁を 000 にした番号)
 FAKE_L10N_SKILL_NAMES = {8001000: "戦術スキルA", 8002000: "戦術スキルB"}
+
+
 # 偽のゲームデータの戦術スキルの表。列の名前と形は実物(PLAN_STATS.md 10章)に合わせ、値は偽。
 # グループ 900010 は、スキルの名前がないので名前を求められない(飛ばす)
+def makeSeasonRow(
+    season_id: int, name: str, start: str, end: str, *, is_current: int = 0
+) -> dict[str, Any]:
+    """偽の Season の表の行。"""
+    return {
+        "seasonID": season_id,
+        "seasonName": name,
+        "seasonStart": start,
+        "seasonEnd": end,
+        "isCurrent": is_current,
+    }
+
+
 FAKE_GAME_DATA: dict[str, list[dict[str, Any]]] = {
     "TacticalSkillSetGroup": [
         {"group": 10, "modeType": "1,2,3", "startCode": 11, "active": True},
@@ -37,6 +52,13 @@ FAKE_GAME_DATA: dict[str, list[dict[str, Any]]] = {
         {"code": 12, "nextUpgradeCode": 0, "skillCode": 8001002},
         {"code": 21, "nextUpgradeCode": 0, "skillCode": "8002001, 8002011"},
         {"code": 900011, "nextUpgradeCode": 0, "skillCode": 8900001},
+    ],
+    # 列の名前と形は実物(PLAN_STATS.md 9章)に合わせ、期間は偽。同期のテストは本当の時刻で動く
+    # ので、最後のシーズンは、ずっと続くことにする
+    "Season": [
+        makeSeasonRow(7, "Season21", "2026-08-13 12:00:00", "2026-11-12 09:00:00"),
+        makeSeasonRow(8, "Pre-Season22", "2026-11-12 12:00:00", "2026-11-19 12:00:00"),
+        makeSeasonRow(9, "Season22", "2026-11-19 12:00:00", "2099-01-01 09:00:00", is_current=1),
     ],
 }
 # FAKE_GAME_DATA から求まる戦術スキルの名前
@@ -193,6 +215,10 @@ class FakeErServer:
         self.user_ids = {
             nickname: f"uid/{index}+tmp" for index, nickname in enumerate(games_by_nickname)
         }
+        # 今のランク({ニックネーム: userRank})。ないニックネームには本文の code 404 を返す
+        self.ranks: dict[str, dict[str, Any]] = {}
+        # 終わったシーズンのランク({シーズンの番号: userRank})。ないシーズンには ranks の値を返す
+        self.past_ranks: dict[int, dict[str, Any]] = {}
         self.requests: list[str] = []
         # n 回目(1始まり)のリクエストで、代わりに返す応答
         self.overrides: dict[int, TransportResponse | Callable[[], TransportResponse]] = {}
@@ -231,6 +257,16 @@ class FakeErServer:
             if start + self.page_size < len(games):
                 body["next"] = start + self.page_size
             return jsonResponse(body)
+
+        rank_prefix = "/v1/rank/uid/"
+        if parts.path.startswith(rank_prefix):
+            uid_part, season_part, _team_mode = parts.path[len(rank_prefix) :].split("/")
+            user_id = unquote(uid_part)
+            nickname = next(name for name, uid in self.user_ids.items() if uid == user_id)
+            standing = self.past_ranks.get(int(season_part), self.ranks.get(nickname))
+            if standing is not None:
+                rank = {"nickname": nickname, **standing}
+                return jsonResponse({"code": 200, "message": "Success", "userRank": rank})
 
         game_prefix = "/v1/games/"
         if parts.path.startswith(game_prefix):

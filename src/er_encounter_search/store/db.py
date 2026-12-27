@@ -23,7 +23,7 @@ from typing import Any
 from er_encounter_search.store.account_migration import migrateToAccounts
 from er_encounter_search.store.sync_lock import SyncLock, SyncLockedError, acquireSyncLock
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 8
 # 形を新しくする前の DB の控え(DB のファイル名に付ける)
 BACKUP_SUFFIX = ".backup"
 # 別の画面が形を新しくしているときに、待つ時間
@@ -113,6 +113,30 @@ _MIGRATIONS: dict[int, tuple[str, ...] | Callable[[sqlite3.Connection], None]] =
     ),
     # 複数のアカウントを持てる形(PLAN_REFACTORING.md の R5)
     6: migrateToAccounts,
+    # シーズンの期間と、順位の記録(PLAN_STATS.md 5章)
+    7: (
+        """
+        CREATE TABLE seasons (
+          season_id  INTEGER PRIMARY KEY,
+          name       TEXT NOT NULL,
+          start_dtm  TEXT NOT NULL,
+          end_dtm    TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE rank_records (
+          account_id   INTEGER NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+          taken_at     TEXT NOT NULL,
+          season_id    INTEGER NOT NULL,
+          rp           INTEGER NOT NULL,
+          rank         INTEGER NOT NULL,
+          server_rank  INTEGER,
+          PRIMARY KEY (account_id, taken_at)
+        )
+        """,
+    ),
+    # 終わったシーズンの最後の順位の印(PLAN_STATS.md 5.2節)
+    8: ("ALTER TABLE rank_records ADD COLUMN is_final INTEGER NOT NULL DEFAULT 0",),
 }
 
 

@@ -9,8 +9,10 @@ import pytest
 from er_encounter_search.domain import API_HISTORY_DAYS, DEFAULT_MODES, MODE_COBALT
 from er_encounter_search.gui.filter_bar import FilterBar
 from er_encounter_search.gui.widgets import ALL_FILTER, MODE_FILTERS
+from er_encounter_search.store import db, season_repo
 from er_encounter_search.store.game_filter import GameFilter
-from game_data import ACCOUNT_ID
+from er_encounter_search.store.season_repo import Season
+from game_data import ACCOUNT_ID, addGame
 
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=timezone(timedelta(hours=9)))
 
@@ -53,6 +55,36 @@ def testRangeFilterFollowsModeAndPeriod(tk_root):
     assert bar.mode_var.get() == bar.period_var.get() == ALL_FILTER
     assert bar.rangeFilter() == GameFilter(account_id=ACCOUNT_ID)
     assert calls == []  # 値を直接変えただけでは、読み直さない
+
+
+def testSeasonsAreOfferedInThePeriod(tk_root):
+    calls = []
+    bar = makeBar(tk_root, calls)
+    combo = bar.frame.grid_slaves(row=0, column=3)[0]
+    width = combo.cget("width")
+    season = Season(9, "Season22", "2026-11-19T12:00:00+09:00", "2027-02-18T09:00:00+09:00")
+    conn = db.openDb(":memory:")
+    try:
+        season_repo.saveSeasons(conn, [season])
+        addGame(conn, 1, "2026-12-01T12:00:00+09:00")
+        bar.refreshSeasons(conn)
+        assert combo.cget("values") == (
+            "直近7日", "直近30日", "直近90日", "シーズン13", "すべて"
+        )  # fmt: skip
+        assert combo.cget("width") == width
+        bar.period_var.set("シーズン13")
+        bar.refreshSeasons(conn)
+        assert bar.rangeFilter() == GameFilter(
+            ACCOUNT_ID, modes=DEFAULT_MODES, since=season.start_dtm, until=season.end_dtm
+        )
+        # 選んでいたシーズンの試合がなくなったら、既定に戻す
+        conn.execute("DELETE FROM games")
+        bar.refreshSeasons(conn)
+        assert "シーズン13" not in combo.cget("values")
+        assert bar.period_var.get() == "直近90日"
+    finally:
+        conn.close()
+    assert calls == []
 
 
 def testSelectingCallsOnChangeUnlessTheItemHasItsOwn(tk_root):

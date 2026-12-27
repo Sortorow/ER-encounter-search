@@ -1,11 +1,12 @@
-"""RP の推移のグラフ(Canvas に描く)。docs/PLAN_STATS.md 4.5節(S2-5)。
+"""RP と順位の推移のグラフ(Canvas に描く)。docs/PLAN_STATS.md 4.5節、5.2節。
 
-- 横軸は試合の順番(等間隔)。左端が期間の最初の試合、右端が最後の試合。目盛りには、その日の最初の
-  試合の位置に日付を出す(重なる分は間引く)。
-- 縦軸は RP。目盛りは、切りのよい数にする。
-- RP がつながらない所は、線を切る。日数が空いた所には、縦の点線と日数を出す。
-- 試合が多くて間隔が狭くなったら、点は描かず、線だけにする。
-- マウスを重ねると、いちばん近い試合の内容を出す。クリックすると、その試合を選ぶ。
+- 点の内容(試合か、順位の記録か)は知らない。値、日時、文字などは、タブが ChartPoint に入れて渡す。
+- 横軸は点の順番(等間隔)。左端が期間の最初の点、右端が最後の点。目盛りには、その日の最初の
+  点の位置に日付を出す(重なる分は間引く)。
+- 縦軸は値。目盛りは、切りのよい数にする。順位では、小さい値(上位)を上にする。
+- 前の点とつながらない所は、線を切る。日数が空いた所には、縦の点線と日数を出す。
+- 点が多くて間隔が狭くなったら、点は描かず、線だけにする。
+- マウスを重ねると、いちばん近い点の内容を出す。クリックすると、その点を選ぶ。
 
 座標の計算は、画面がなくても試せるように関数に分ける。
 """
@@ -13,12 +14,9 @@
 import math
 import tkinter as tk
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from tkinter import font as tkfont
-
-from er_encounter_search.core.own_stats_view import formatSigned
-from er_encounter_search.core.rp_history import RpPoint
-from er_encounter_search.display import formatCharacter, formatDtm, formatRank
 
 # グラフが求める高さ(ピクセル)。置いた場所が広ければ、それに合わせて広がる
 CHART_HEIGHT = 200
@@ -27,10 +25,10 @@ MARGIN = 10
 TEXT_GAP = 6
 # 隣り合う日付のあいだ
 LABEL_GAP = 14
-# 縦軸の目盛りの数の目安と、いちばん細かい目盛り(RP がほとんど動いていないときのため)
-MAX_RP_STEPS = 5
-MIN_RP_STEP = 10
-# 試合の間隔がこれより狭ければ、点を描かない(ピクセル)
+# 縦軸の目盛りの数の目安と、いちばん細かい目盛り(値がほとんど動いていないときのため)
+MAX_STEPS = 5
+MIN_STEP = 10
+# 点の間隔がこれより狭ければ、点を描かない(ピクセル)
 MIN_POINT_SPACING = 7
 POINT_RADIUS = 3
 MARK_RADIUS = 5
@@ -46,9 +44,27 @@ TAG_HOVER = "hover"
 TAG_SELECTED = "selected"
 
 
-def rpTicks(low: int, high: int) -> list[int]:
+@dataclass(frozen=True)
+class ChartPoint:
+    """グラフの1つの点。
+
+    key: 点を見分ける文字列(選んだときに渡す)。
+    follows_previous: 前の点と線でつなぐか。
+    idle_days: 前の点との間に出す、空いた日数。0 なら出さない。
+    text: マウスを重ねたときの文字。
+    """
+
+    key: str
+    dtm: str  # オフセット付きの ISO 8601
+    value: int
+    follows_previous: bool
+    idle_days: int
+    text: str
+
+
+def axisTicks(low: int, high: int) -> list[int]:
     """low から high までを含む、縦軸の目盛り(切りのよい数。下から順)。"""
-    rough = max((high - low) / MAX_RP_STEPS, MIN_RP_STEP)
+    rough = max((high - low) / MAX_STEPS, MIN_STEP)
     base = 10 ** math.floor(math.log10(rough))
     step = next(base * scale for scale in (1, 2, 5, 10) if base * scale >= rough)
     first = math.floor(low / step)
@@ -56,15 +72,15 @@ def rpTicks(low: int, high: int) -> list[int]:
     return [index * step for index in range(first, last + 1)]
 
 
-def gameX(index: int, count: int, left: float, right: float) -> float:
-    """index 番目(0から)の試合の横の位置。1試合だけなら真ん中。"""
+def pointX(index: int, count: int, left: float, right: float) -> float:
+    """index 番目(0から)の点の横の位置。1つだけなら真ん中。"""
     if count <= 1:
         return (left + right) / 2
     return left + (right - left) * index / (count - 1)
 
 
-def nearestGame(x: float, count: int, left: float, right: float) -> int:
-    """横の位置 x にいちばん近い試合の番号(0から)。"""
+def nearestPoint(x: float, count: int, left: float, right: float) -> int:
+    """横の位置 x にいちばん近い点の番号(0から)。"""
     if count <= 1 or right <= left:
         return 0
     index = round((x - left) / (right - left) * (count - 1))
@@ -87,9 +103,9 @@ def pickLabels(
     return picked
 
 
-def dateLabels(points: Sequence[RpPoint]) -> list[tuple[int, str]]:
-    """日付の目盛りの候補: (その日の最初の試合の番号, 文字)。年をまたぐなら、年も入れる。"""
-    dates = [datetime.fromisoformat(point.game.start_dtm).date() for point in points]
+def dateLabels(points: Sequence[ChartPoint]) -> list[tuple[int, str]]:
+    """日付の目盛りの候補: (その日の最初の点の番号, 文字)。年をまたぐなら、年も入れる。"""
+    dates = [datetime.fromisoformat(point.dtm).date() for point in points]
     pattern = "%m/%d" if len({date.year for date in dates}) <= 1 else "%Y/%m/%d"
     return [
         (index, date.strftime(pattern))
@@ -98,28 +114,28 @@ def dateLabels(points: Sequence[RpPoint]) -> list[tuple[int, str]]:
     ]
 
 
-def describePoint(point: RpPoint) -> str:
-    """マウスを重ねたときの文字。"""
-    game = point.game
-    return (
-        f"{formatDtm(game.start_dtm)}  "
-        f"{formatCharacter(game.my_character_name, game.my_character_num)}  "
-        f"{formatRank(game.my_game_rank)}\nRP {point.rp:,}({formatSigned(game.gain)})"
-    )
+class LineChart:
+    """推移のグラフ。canvas をタブに置く。
 
-
-class RpChart:
-    """RP の推移のグラフ。canvas をタブに置く。
-
-    on_select は、グラフの試合をクリックしたときに呼ぶ関数(引数は game_id)。
+    on_select は、グラフの点をクリックしたときに呼ぶ関数(引数は点の key)。
+    format_value は、縦軸の値の書き方。is_rank なら、値を順位(1から)とみなし、1に近いほど上に描く。
     """
 
-    def __init__(self, parent: tk.Misc, *, on_select: Callable[[int], None]):
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        on_select: Callable[[str], None],
+        format_value: Callable[[int], str] = "{:,}".format,
+        is_rank: bool = False,
+    ):
         self._on_select = on_select
-        self._points: list[RpPoint] = []
+        self._format_value = format_value
+        self._is_rank = is_rank
+        self._points: list[ChartPoint] = []
         self._message = ""
-        self._selected_game_id: int | None = None
-        # 描いた試合の位置(古い順)と、描いた範囲
+        self._selected_key: str | None = None
+        # 描いた点の位置(古い順)と、描いた範囲
         self._positions: list[tuple[float, float]] = []
         self._area = (0.0, 0.0, 0.0, 0.0)
         self._font = tkfont.nametofont("TkDefaultFont")
@@ -137,35 +153,35 @@ class RpChart:
         self.canvas.bind("<Leave>", lambda _event: self.canvas.delete(TAG_HOVER))
         self.canvas.bind("<ButtonPress-1>", self.onClick)
 
-    def show(self, points: Sequence[RpPoint], *, message: str = "") -> None:
+    def show(self, points: Sequence[ChartPoint], *, message: str = "") -> None:
         """古い順の points を描く。1件もなければ、代わりに message を真ん中に出す。"""
         self._points = list(points)
         self._message = message
         self._draw()
 
-    def select(self, game_id: int | None) -> None:
-        """選んだ試合に印を付ける(on_select は呼ばない)。"""
-        self._selected_game_id = game_id
+    def select(self, key: str | None) -> None:
+        """選んだ点に印を付ける(on_select は呼ばない)。"""
+        self._selected_key = key
         self._drawSelected()
 
     # ---- マウス ----
 
     def onHover(self, event: tk.Event) -> None:
         self.canvas.delete(TAG_HOVER)
-        index = self._gameAt(event)
+        index = self._pointAt(event)
         if index is not None:
             self._drawHover(index)
 
     def onClick(self, event: tk.Event) -> None:
-        index = self._gameAt(event)
+        index = self._pointAt(event)
         if index is not None:
-            self._on_select(self._points[index].game.game_id)
+            self._on_select(self._points[index].key)
 
-    def _gameAt(self, event: tk.Event) -> int | None:
+    def _pointAt(self, event: tk.Event) -> int | None:
         if not self._positions:
             return None
         left, _top, right, _bottom = self._area
-        return nearestGame(event.x, len(self._points), left, right)
+        return nearestPoint(event.x, len(self._points), left, right)
 
     # ---- 描く ----
 
@@ -185,10 +201,13 @@ class RpChart:
                 justify="center",
             )
             return
-        values = [point.rp for point in self._points]
-        ticks = rpTicks(min(values), max(values))
+        values = [point.value for point in self._points]
+        ticks = axisTicks(min(values), max(values))
+        if self._is_rank:
+            # 0位はないので、いちばん上の目盛りは1位にする
+            ticks = [max(tick, 1) for tick in ticks]
         line_height = self._font.metrics("linespace")
-        tick_width = max(self._font.measure(f"{tick:,}") for tick in ticks)
+        tick_width = max(self._font.measure(self._format_value(tick)) for tick in ticks)
         left = MARGIN + tick_width + TEXT_GAP * 2
         right = width - MARGIN * 2
         # 上は空いた日数、下は日付の1行分を空ける
@@ -199,18 +218,24 @@ class RpChart:
             return
         self._area = (left, top, right, bottom)
 
-        def rpY(value: int) -> float:
-            return bottom - (bottom - top) * (value - ticks[0]) / (ticks[-1] - ticks[0])
+        def valueY(value: int) -> float:
+            ratio = (value - ticks[0]) / (ticks[-1] - ticks[0])
+            return top + (bottom - top) * (ratio if self._is_rank else 1 - ratio)
 
         for tick in ticks:
-            y = rpY(tick)
+            y = valueY(tick)
             canvas.create_line(left, y, right, y, fill=GRID_COLOR)
             canvas.create_text(
-                left - TEXT_GAP, y, text=f"{tick:,}", anchor="e", fill=TEXT_COLOR, font=self._font
+                left - TEXT_GAP,
+                y,
+                text=self._format_value(tick),
+                anchor="e",
+                fill=TEXT_COLOR,
+                font=self._font,
             )
         count = len(self._points)
         self._positions = [
-            (gameX(index, count, left, right), rpY(value)) for index, value in enumerate(values)
+            (pointX(index, count, left, right), valueY(value)) for index, value in enumerate(values)
         ]
         self._drawDates(bottom, width)
         self._drawIdle(top, bottom, width)
@@ -234,7 +259,7 @@ class RpChart:
         """日数が空いた所の点線と日数。日数の文字が重なる所は、点線だけにする。"""
         labels = []
         for index, point in enumerate(self._points):
-            if index and point.is_after_break:
+            if index and point.idle_days:
                 x = (self._positions[index - 1][0] + self._positions[index][0]) / 2
                 text = f"{point.idle_days}日"
                 labels.append((x, text, float(self._font.measure(text))))
@@ -261,7 +286,7 @@ class RpChart:
                 self._drawDot(x, y, POINT_RADIUS, LINE_COLOR)
 
     def _drawRun(self, run: list[tuple[float, float]]) -> None:
-        """つながっている試合を線で結ぶ。1試合だけなら、線がなくて見えないので点を描く。"""
+        """つながっている点を線で結ぶ。1つだけなら、線がなくて見えないので点を描く。"""
         if len(run) == 1:
             self._drawDot(*run[0], POINT_RADIUS, LINE_COLOR)
         elif run:
@@ -277,7 +302,7 @@ class RpChart:
     def _drawSelected(self) -> None:
         self.canvas.delete(TAG_SELECTED)
         for point, (x, y) in zip(self._points, self._positions, strict=False):
-            if point.game.game_id == self._selected_game_id:
+            if point.key == self._selected_key:
                 self._drawDot(x, y, MARK_RADIUS, SELECTED_COLOR, TAG_SELECTED)
 
     def _drawHover(self, index: int) -> None:
@@ -287,7 +312,7 @@ class RpChart:
         text = canvas.create_text(
             0,
             0,
-            text=describePoint(self._points[index]),
+            text=self._points[index].text,
             anchor="nw",
             font=self._font,
             tags=TAG_HOVER,

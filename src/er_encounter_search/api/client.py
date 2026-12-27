@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeGuard
 from urllib.parse import quote, urlencode
 
 import requests
@@ -28,6 +28,8 @@ from er_encounter_search.api.rate_limiter import Clock, SystemClock, TokenBucket
 from er_encounter_search.time_util import nowDatetime
 
 BASE_URL = "https://open-api.bser.io"
+# ランクの API に渡すチームの人数の種類(matchingTeamMode)。Rank は3人のチーム
+RANK_TEAM_MODE = 3
 DEFAULT_TIMEOUT_SEC = 30.0
 MAX_RETRIES_429 = 3
 RETRY_BACKOFF_SEC = (1.5, 3.0, 6.0)
@@ -46,6 +48,15 @@ class TransportResponse:
     status_code: int
     text: str
     headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RankStanding:
+    """あるシーズンの、今のランクの順位と RP。server_rank は、値がなければ None。"""
+
+    rp: int
+    rank: int
+    server_rank: int | None
 
 
 class TransportError(Exception):
@@ -87,6 +98,11 @@ def _parseRetryAfter(headers: dict[str, str]) -> float | None:
     except ValueError:
         return None
     return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
+def _isInt(value: Any) -> TypeGuard[int]:
+    """整数か(真偽値は除く)。"""
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _describeLongWait(wait_seconds: float, now: datetime) -> str:
@@ -228,6 +244,26 @@ class ErApiClient:
             if cursor in seen_cursors:
                 raise ApiResponseError("同じページ送りのカーソルが繰り返されました")
             seen_cursors.add(cursor)
+
+    def getRank(self, user_id: str, season_id: int) -> RankStanding | None:
+        """そのシーズンの順位を取得する。順位がなければ(Rank の試合をしていないなど)None。"""
+        path = f"/v1/rank/uid/{quote(user_id, safe='')}/{int(season_id)}/{RANK_TEAM_MODE}"
+        try:
+            body = self._request(path)
+        except ApiNotFoundError:
+            return None
+        user_rank = body.get("userRank")
+        if user_rank is None:
+            return None
+        if not isinstance(user_rank, dict):
+            raise ApiResponseError("userRank がオブジェクトではありません")
+        rp, rank, server_rank = (user_rank.get(key) for key in ("mmr", "rank", "serverRank"))
+        if not _isInt(rp) or not _isInt(rank):
+            raise ApiResponseError("userRank の mmr か rank が整数ではありません")
+        # 順位は1から。0 は「順位なし」とみなす
+        if rank < 1:
+            return None
+        return RankStanding(rp, rank, server_rank if _isInt(server_rank) and server_rank else None)
 
     def getL10nPath(self, language: str) -> str:
         """言語データ(キーと値のテキスト)のダウンロード用 URL を取得する。

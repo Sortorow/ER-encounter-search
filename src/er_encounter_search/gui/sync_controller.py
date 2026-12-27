@@ -28,10 +28,12 @@ from er_encounter_search.core.accounts import listNamedAccounts
 from er_encounter_search.core.encounter_sync import EncounterProgress
 from er_encounter_search.core.game_names import DownloadSession
 from er_encounter_search.core.my_games_sync import MyGamesProgress
+from er_encounter_search.core.rank_records import RankOutcome
 from er_encounter_search.core.sync_all import (
     STEP_ENCOUNTERS,
     AccountSyncStarted,
     GameNamesOutcome,
+    SeasonsFailed,
     SyncStepStarted,
     describeSyncError,
 )
@@ -51,6 +53,7 @@ from er_encounter_search.sync_text import (
     failedStatus,
     gameNamesNote,
     myGamesProgressStatus,
+    rankNote,
     resultStatus,
     startStatus,
     stepStatus,
@@ -251,8 +254,14 @@ class SyncController:
                     self._notes.append(note)
                 # 名前は手順1で保存済みなので、同期の途中でも案内を消す(検索でも名前が出る)
                 self._on_names_ready()
+            case SeasonsFailed():
+                self._notes.append(message.describe())
             case AccountSyncStarted():
                 self._account = message
+            case RankOutcome():
+                note = rankNote(message)
+                if note is not None:
+                    self._notes.append(note)
             case MyGamesProgress():
                 self._showProgress(myGamesProgressStatus(message, self._account))
             case EncounterProgress():

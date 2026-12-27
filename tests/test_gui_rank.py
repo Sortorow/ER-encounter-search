@@ -8,14 +8,18 @@ from types import SimpleNamespace
 import pytest
 
 from er_encounter_search import config as config_module
-from er_encounter_search.gui import rp_chart
+from er_encounter_search.gui import line_chart
 from er_encounter_search.gui.app import EncounterApp
+from er_encounter_search.gui.rank_record_panel import NO_RECORDS_MESSAGE
 from er_encounter_search.gui.rank_tab import (
     NO_GAMES_MESSAGE,
     NO_RANK_GAMES_MESSAGE,
     NO_RP_MESSAGE,
 )
-from game_data import addGame
+from er_encounter_search.store import db, rank_repo, season_repo
+from er_encounter_search.store.rank_repo import RankRecord
+from er_encounter_search.store.season_repo import Season
+from game_data import ACCOUNT_ID, addGame
 from test_rp_history import rpStats
 
 JST = timezone(timedelta(hours=9))
@@ -94,7 +98,7 @@ def testShowsSummaryTableAndChart(app):
     lines = [
         i
         for i in canvas.find_all()
-        if canvas.type(i) == "line" and canvas.itemcget(i, "fill") == rp_chart.LINE_COLOR
+        if canvas.type(i) == "line" and canvas.itemcget(i, "fill") == line_chart.LINE_COLOR
     ]
     assert [len(canvas.coords(i)) for i in lines] == [6]
 
@@ -117,11 +121,11 @@ def testChartAndTableSelectTheSameGame(app):
     tab.chart.onClick(SimpleNamespace(x=x + 3, y=y))
     app.root.update()
     assert tab.tree.selection() == ("2",)
-    assert len(canvas.find_withtag(rp_chart.TAG_SELECTED)) == 1
+    assert len(canvas.find_withtag(line_chart.TAG_SELECTED)) == 1
 
     tab.tree.selection_set("4")
     app.root.update()
-    left, _top, right, _bottom = canvas.coords(rp_chart.TAG_SELECTED)
+    left, _top, right, _bottom = canvas.coords(line_chart.TAG_SELECTED)
     assert (left + right) / 2 == pytest.approx(tab.chart._positions[3][0])
 
     # 読み直しても選んだまま。期間の外に出たら、選択を外す
@@ -132,7 +136,7 @@ def testChartAndTableSelectTheSameGame(app):
     tab.period_var.set("直近7日")
     tab.refresh()
     app.root.update()
-    assert tab.tree.selection() == () and not canvas.find_withtag(rp_chart.TAG_SELECTED)
+    assert tab.tree.selection() == () and not canvas.find_withtag(line_chart.TAG_SELECTED)
 
 
 def testHoverShowsTheGameInsideTheChart(app):
@@ -142,7 +146,7 @@ def testHoverShowsTheGameInsideTheChart(app):
     for index in (0, 3):  # 端でも、はみ出さない
         x, y = tab.chart._positions[index]
         tab.chart.onHover(SimpleNamespace(x=x, y=y))
-        x1, y1, x2, y2 = canvas.bbox(rp_chart.TAG_HOVER)
+        x1, y1, x2, y2 = canvas.bbox(line_chart.TAG_HOVER)
         assert x1 >= -2 and y1 >= -2
         assert x2 <= canvas.winfo_width() + 2 and y2 <= canvas.winfo_height() + 2
     assert any("RP 3,060(+50)" in text for text in chartTexts(tab))
@@ -181,12 +185,127 @@ def testManyGamesAreDrawnWithoutDots(app):
     assert not tab.chart.canvas.find_withtag("point")
     tab.selectGame(200)
     app.root.update()
-    assert tab.chart.canvas.find_withtag(rp_chart.TAG_SELECTED)
+    assert tab.chart.canvas.find_withtag(line_chart.TAG_SELECTED)
 
 
 def testRankTabIsNotLargerThanSearchTab(app):
     addSampleGames(app)
     tab = openRank(app)
+    search = app.search_tab.frame
+    assert tab.frame.winfo_reqwidth() <= search.winfo_reqwidth()
+    assert tab.frame.winfo_reqheight() <= search.winfo_reqheight()
+
+
+# ---- 順位の推移 ----
+
+
+def addRecord(app, days: int, rank: int, *, season_id: int = 9, rp: int = 3000) -> str:
+    taken_at = (NOW - timedelta(days=days)).isoformat()
+    with db.transaction(app.conn):
+        record = RankRecord(taken_at, season_id, rp, rank, None)
+        rank_repo.saveRankRecord(app.conn, record, account_id=ACCOUNT_ID)
+    return taken_at
+
+
+def openRecords(app):
+    tab = openRank(app)
+    tab.view_var.set("順位の推移")
+    tab.view_combo.event_generate("<<ComboboxSelected>>")
+    app.root.update()
+    return tab, tab.record_panel
+
+
+def testRecordsAreShownWithTheBestRankOnTop(app):
+    keys = [
+        addRecord(app, 40, 900, season_id=7),
+        addRecord(app, 12, 5400),
+        addRecord(app, 2, 5100, rp=3100),
+        addRecord(app, 1, 5250, rp=3080),
+    ]
+    tab, panel = openRecords(app)
+    assert not tab.rp_view.winfo_ismapped() and panel.frame.winfo_ismapped()
+    assert list(panel.tree.get_children()) == keys[::-1]
+    values = [panel.tree.item(key, "values")[1:] for key in keys]
+    assert values == [
+        ("900位", "—", "3,000"),
+        ("5,400位", "—", "3,000"),
+        ("5,100位", "↑ 300", "3,100"),
+        ("5,250位", "↓ 150", "3,080"),
+    ]
+    assert tab.count_var.get() == "4 件の記録"
+    assert panel.info_var.get() == (
+        "最新の順位 5,250位(2026-12-16 12:00)    最高 900位    最低 5,400位"
+    )
+    # 上位ほど上。0位の目盛りは出さない
+    heights = [y for _x, y in panel.chart._positions]
+    assert heights[0] < heights[2] < heights[3] < heights[1]
+    texts = chartTexts(panel)
+    assert "1位" in texts and "0位" not in texts
+    assert "10日" in texts and "28日" in texts
+
+
+def testRecordChartAndTableSelectTheSameRecord(app):
+    keys = [addRecord(app, days, 5000 + days) for days in (5, 3, 1)]
+    tab, panel = openRecords(app)
+    x, y = panel.chart._positions[1]
+    panel.chart.onHover(SimpleNamespace(x=x, y=y))
+    assert any("5,003位(↑ 2)" in text for text in chartTexts(panel))
+    panel.chart.onClick(SimpleNamespace(x=x, y=y))
+    app.root.update()
+    assert panel.tree.selection() == (keys[1],)
+    assert panel.chart.canvas.find_withtag(line_chart.TAG_SELECTED)
+    panel.sorter.toggle("rank")
+    app.root.update()
+    assert list(panel.tree.get_children()) == keys[::-1]
+    assert panel.tree.selection() == (keys[1],)
+
+
+def testSeasonLimitsBothViews(app):
+    addSampleGames(app)
+    start, end = "2026-12-01T12:00:00+09:00", "2027-02-18T09:00:00+09:00"
+    season_repo.saveSeasons(app.conn, [Season(9, "Season22", start, end)])
+    addRecord(app, 20, 7000, season_id=7)
+    addRecord(app, 1, 5214)
+    tab = openRank(app)
+    tab.period_var.set("シーズン13")
+    tab.refresh()
+    assert shownIds(tab) == ["4", "3", "2"]
+    assert tab.info_var.get().endswith("    最新の順位 5,214位(2026-12-16 12:00)")
+    tab, panel = openRecords(app)
+    assert tab.count_var.get() == "1 件の記録"
+    assert tab.period_var.get() == "シーズン13"
+
+
+def testFinalRankOfTheSeasonIsMarked(app):
+    taken_at = "2026-11-12T08:59:59+09:00"
+    with db.transaction(app.conn):
+        record = RankRecord(taken_at, 7, 2800, 777, None, is_final=True)
+        rank_repo.saveRankRecord(app.conn, record, account_id=ACCOUNT_ID)
+    tab, panel = openRecords(app)
+    assert panel.tree.item(taken_at, "values") == (
+        "2026-11-12 シーズン終了時",
+        "777位",
+        "—",
+        "2,800",
+    )
+    assert panel.info_var.get().startswith("最新の順位 777位(2026-11-12 シーズン終了時)")
+    x, y = panel.chart._positions[0]
+    panel.chart.onHover(SimpleNamespace(x=x, y=y))
+    assert any(text.startswith("2026-11-12 シーズン終了時\n777位") for text in chartTexts(panel))
+    tab.view_var.set("RP の推移")
+    tab.refresh()
+    assert "最新の順位 777位(2026-11-12 シーズン終了時)" in tab.info_var.get()
+
+
+def testNoRecordsMessage(app):
+    _tab, panel = openRecords(app)
+    assert chartTexts(panel) == [NO_RECORDS_MESSAGE]
+    assert panel.info_var.get() == ""
+
+
+def testRecordViewIsNotLargerThanSearchTab(app):
+    addRecord(app, 1, 123456)
+    tab, _panel = openRecords(app)
     search = app.search_tab.frame
     assert tab.frame.winfo_reqwidth() <= search.winfo_reqwidth()
     assert tab.frame.winfo_reqheight() <= search.winfo_reqheight()

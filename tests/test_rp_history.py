@@ -1,9 +1,9 @@
-"""RP の推移(core/rp_history.py)と、グラフの座標の計算(gui/rp_chart.py)のテスト。"""
+"""RP の推移(core/rp_history.py)と、グラフの座標の計算(gui/line_chart.py)のテスト。"""
 
 import pytest
 
 from er_encounter_search.core.rp_history import loadRpHistory
-from er_encounter_search.gui import rp_chart
+from er_encounter_search.gui import line_chart
 from er_encounter_search.store import db
 from er_encounter_search.store.game_filter import GameFilter
 from game_data import ACCOUNT_ID, addGame
@@ -86,32 +86,32 @@ def testIdleDaysAreCountedByDate(conn):
     ],
 )
 def testRpTicksAreRoundNumbersCoveringTheRange(low, high, expected):
-    assert rp_chart.rpTicks(low, high) == expected
+    assert line_chart.axisTicks(low, high) == expected
 
 
 def testGamesAreEvenlySpacedFromLeftToRight():
-    assert [rp_chart.gameX(i, 5, 100, 500) for i in range(5)] == [100, 200, 300, 400, 500]
-    assert rp_chart.gameX(0, 1, 100, 500) == 300  # 1試合だけなら真ん中
+    assert [line_chart.pointX(i, 5, 100, 500) for i in range(5)] == [100, 200, 300, 400, 500]
+    assert line_chart.pointX(0, 1, 100, 500) == 300  # 1試合だけなら真ん中
 
 
 def testNearestGameIsClampedToTheEnds():
-    assert [rp_chart.nearestGame(x, 5, 100, 500) for x in (0, 149, 151, 499, 999)] == [
+    assert [line_chart.nearestPoint(x, 5, 100, 500) for x in (0, 149, 151, 499, 999)] == [
         0, 0, 1, 4, 4,
     ]  # fmt: skip
-    assert rp_chart.nearestGame(300, 1, 100, 500) == 0
+    assert line_chart.nearestPoint(300, 1, 100, 500) == 0
 
 
 def testLabelsDoNotOverlapOrStickOut():
     labels = [(10.0, 40.0), (30.0, 40.0), (60.0, 40.0), (90.0, 40.0), (130.0, 40.0), (190.0, 40.0)]
     # 1つ目と最後は端からはみ出す。90 は 30 と重ならないが、60 は重なる
-    assert rp_chart.pickLabels(labels, left=0, right=200, gap=10) == [1, 3]
+    assert line_chart.pickLabels(labels, left=0, right=200, gap=10) == [1, 3]
 
 
-def testDateLabelsMarkTheFirstGameOfEachDay(conn):
-    for game_id, day in enumerate(("12-01T20", "12-01T21", "12-03T20"), start=1):
-        addRank(conn, game_id, day, rpStats(3000, 24))
-    points = loadRpHistory(conn, GameFilter(account_id=ACCOUNT_ID)).points
-    assert rp_chart.dateLabels(points) == [(0, "12/01"), (2, "12/03")]
-    addGame(conn, 9, "2027-01-02T20:00:00+09:00", mode=3, own_stats=rpStats(3000, 24))
-    points = loadRpHistory(conn, GameFilter(account_id=ACCOUNT_ID)).points
-    assert rp_chart.dateLabels(points)[-1] == (3, "2027/01/02")
+def testDateLabelsMarkTheFirstPointOfEachDay():
+    def pointAt(dtm: str) -> line_chart.ChartPoint:
+        return line_chart.ChartPoint(dtm, f"{dtm}:00:00+09:00", 1, True, 0, "")
+
+    points = [pointAt(day) for day in ("2026-12-01T20", "2026-12-01T21", "2026-12-03T20")]
+    assert line_chart.dateLabels(points) == [(0, "12/01"), (2, "12/03")]
+    points.append(pointAt("2027-01-02T20"))
+    assert line_chart.dateLabels(points)[-1] == (3, "2027/01/02")

@@ -167,7 +167,7 @@ def testSyncStoresEncounters(fake_server, capsys):
     assert SECRET not in output
     assert fake_server.received_keys == [SECRET]
     # 最初に名前を取得する(API 1回とダウンロード1回)
-    assert "[1/3] 名前(キャラクター、アイテムなど)を確認します" in output
+    assert "[1/3] 名前(キャラクター、アイテムなど)とシーズンを確認します" in output
     assert f"名前: 更新しました({SAMPLE_NAME_COUNTS_TEXT})" in output
     assert fake_server.countRequests("/v1/l10n/") == 1
     assert len(fake_server.downloads.calls) == 1
@@ -198,9 +198,11 @@ def testUpdateAfterSyncFetchesNothingNew(fake_server, capsys):
     capsys.readouterr()
     fake_server.requests.clear()
 
+    fake_server.ranks[MY_NICKNAME] = {"mmr": 3060, "rank": 54321, "serverRank": 0}
     assert cli.main(["update"]) == cli.EXIT_OK
     output = capsys.readouterr().out
     assert "[2/3] 自分の試合一覧の、新しい分を取得します" in output
+    assert "  今の順位を記録しました" in output
     assert "新しく取得する試合詳細はありません" in output
     assert fake_server.countRequests("/v1/games/") == 0
     assert fake_server.countRequests("/v1/user/games/uid/") == 1
@@ -269,9 +271,9 @@ def testSyncInterruptedByCtrlCResumesNextTime(fake_server, capsys):
     def interrupt():
         raise KeyboardInterrupt
 
-    # 1回目: 言語データの URL、2〜3回目: 戦術スキルの表、4回目: ニックネーム、5回目: 一覧、
-    # 6回目: Rank の詳細、7回目: Normal の詳細で Ctrl+C
-    fake_server.overrides[7] = interrupt
+    # 1回目: 言語データの URL、2〜3回目: 戦術スキルの表、4回目: シーズン、5回目: ニックネーム、
+    # 6回目: 一覧、7回目: 順位、8回目: Rank の詳細、9回目: Normal の詳細で Ctrl+C
+    fake_server.overrides[9] = interrupt
     assert cli.main(["sync"]) == cli.EXIT_INTERRUPTED
     assert "続きから" in capsys.readouterr().out
 

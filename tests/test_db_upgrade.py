@@ -19,6 +19,7 @@ from er_encounter_search.store import (
     meta_repo,
     name_repo,
     participant_repo,
+    rank_repo,
 )
 from er_encounter_search.store.game_filter import GameFilter
 from er_encounter_search.store.sync_lock import SyncLockedError, acquireSyncLock
@@ -54,6 +55,8 @@ def testEveryOldVersionIsUpgraded(path, version):
             "account_game_stats",
             "participants",
             "participant_names",
+            "seasons",
+            "rank_records",
         }
         games = game_repo.listMyGames(conn, GameFilter(account_id=ACCOUNT_ID))
         assert [game.game_id for game in games] == [4, 3, 2, 1]
@@ -115,6 +118,44 @@ def testContentsLookTheSameAfterUpgrade(path):
         assert (
             game_repo.listMyGames(conn, GameFilter(account_id=ACCOUNT_ID))[0].detail_attempts == 2
         )
+    finally:
+        conn.close()
+
+
+def testUpgradeFromVersion6KeepsEveryRow(path, monkeypatch):
+    makeOldDb(path, 5)
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "SCHEMA_VERSION", 6)
+        db.openDb(path).close()
+    before = dumpDb(path)
+    db.openDb(path).close()
+    after = dumpDb(path)
+    # 足したのは2つの表だけ
+    lost = [line for line in before if line not in after and "schema_version" not in line]
+    assert lost == []
+    added = [line for line in after if line not in before and "schema_version" not in line]
+    assert [line.split("(")[0].strip() for line in added] == [
+        "CREATE TABLE rank_records",
+        "CREATE TABLE seasons",
+    ]
+    assert dumpDb(db.getBackupPath(path)) == before
+
+
+def testUpgradeFromVersion7KeepsRankRecords(path, monkeypatch):
+    makeOldDb(path, 5)
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "SCHEMA_VERSION", 7)
+        conn = db.openDb(path)
+        with db.transaction(conn):
+            conn.execute(
+                "INSERT INTO rank_records VALUES (1, '2026-12-01T12:00:00+09:00', 9, 3000, 5, NULL)"
+            )
+        conn.close()
+    conn = db.openDb(path)
+    try:
+        assert rank_repo.listRankRecords(conn, account_id=1, since=None, until=None) == [
+            rank_repo.RankRecord("2026-12-01T12:00:00+09:00", 9, 3000, 5, None, is_final=False)
+        ]
     finally:
         conn.close()
 

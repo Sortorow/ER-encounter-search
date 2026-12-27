@@ -272,6 +272,7 @@ class HistoryTab:
         conn = self._get_conn()
         if conn is None:
             return
+        self.filter_bar.refreshSeasons(conn)
         self._refreshCharacters(conn)
         if self.selectedView() == VIEW_BUILDS:
             self._refreshBuilds(conn)

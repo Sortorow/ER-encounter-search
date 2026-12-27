@@ -345,6 +345,7 @@ class StatsTab:
         view = self.selectedView()
         if view != self._shown_view:
             self._applyView(view)
+        self.filter_bar.refreshSeasons(conn)
         game_filter = self.filter_bar.rangeFilter()
         if view in COUNT_VIEWS:
             self._table = computeCounts(conn, view, game_filter)

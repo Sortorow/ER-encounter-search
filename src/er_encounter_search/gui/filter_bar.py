@@ -1,16 +1,20 @@
 """タブの上に置く、絞り込みの欄。docs/PLAN_STATS.md 2章。
 
 - 左から順に、見出しと選択肢の組を並べる。どのタブでも、見出しの付け方と間隔をそろえる。
+- 期間には、日数のほかに、表示中のアカウントの試合があるシーズンも出す(PLAN_STATS.md 5.1節)。
+  選択肢は、タブが読み直すたびに refreshSeasons で新しくする。
 - モードと期間は、ほとんどのタブにあるので、この部品が値を持ち、GameFilter まで作る(rangeFilter)。
   タブに固有の項目(表示、キャラ、順位など)は、値と意味をタブが持ち、置く場所だけを任せる。
 - 選んだときは on_change を呼ぶ(タブが読み直す)。
 """
 
+import sqlite3
 import tkinter as tk
 from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from tkinter import ttk
 
+from er_encounter_search.display import formatSeason
 from er_encounter_search.gui.widgets import (
     ALL_FILTER,
     DEFAULT_MODE_FILTER,
@@ -19,7 +23,9 @@ from er_encounter_search.gui.widgets import (
     makeChoiceCombo,
     sinceForPeriod,
 )
+from er_encounter_search.store import season_repo
 from er_encounter_search.store.game_filter import GameFilter
+from er_encounter_search.store.season_repo import Season
 
 # モードの選択肢: (表示, モードの番号の組。None なら全部)
 type ModeChoices = Sequence[tuple[str, tuple[int, ...] | None]]
@@ -34,6 +40,8 @@ class FilterBar:
     # 項目と項目のあいだ、見出しと選択肢のあいだ(ピクセル)
     ITEM_GAP = 12
     LABEL_GAP = 4
+    # 期間の選択肢の幅を決めるための、いちばん長いシーズンの名前の見本
+    SEASON_SAMPLE = "シーズン99 プレ"
 
     def __init__(
         self,
@@ -50,6 +58,9 @@ class FilterBar:
         self._checks: list[ttk.Checkbutton] = []
         self._next_column = 0
         self._mode_choices: ModeChoices = ()
+        self._period_combo: ttk.Combobox | None = None
+        # 期間に出しているシーズン({表示: シーズン})
+        self._seasons: dict[str, Season] = {}
         self.frame = ttk.Frame(parent)
         self.mode_var = tk.StringVar(value=DEFAULT_MODE_FILTER)
         self.period_var = tk.StringVar(value=DEFAULT_PERIOD_FILTER)
@@ -85,7 +96,14 @@ class FilterBar:
         return self.addCombo("モード:", self.mode_var, (label for label, _modes in choices))
 
     def addPeriod(self) -> ttk.Combobox:
-        return self.addCombo("期間:", self.period_var, (label for label, _days in PERIOD_FILTERS))
+        self._period_combo = self.addCombo("期間:", self.period_var, (self.SEASON_SAMPLE,))
+        self._period_combo.configure(values=self._periodLabels())
+        return self._period_combo
+
+    def _periodLabels(self) -> list[str]:
+        """期間の選択肢。シーズンは、「すべて」の前に入れる。"""
+        labels = [label for label, days in PERIOD_FILTERS if days is not None]
+        return [*labels, *self._seasons, ALL_FILTER]
 
     def addCheck(
         self, label: str, variable: tk.BooleanVar, *, on_toggle: Callable[[], None]
@@ -109,12 +127,28 @@ class FilterBar:
 
     # ---- 値 ----
 
+    def refreshSeasons(self, conn: sqlite3.Connection) -> None:
+        """期間のシーズンの選択肢を、DB の今の内容と表示中のアカウントに合わせる。
+
+        選んでいたシーズンがなくなったら(アカウントを切り替えたときなど)、期間を既定に戻す。
+        """
+        seasons = season_repo.listPlayedSeasons(conn, account_id=self._get_account_id())
+        self._seasons = {formatSeason(season.name): season for season in seasons}
+        labels = self._periodLabels()
+        if self._period_combo is not None:
+            self._period_combo.configure(values=labels)
+        if self.period_var.get() not in labels:
+            self.period_var.set(DEFAULT_PERIOD_FILTER)
+
     def rangeFilter(self) -> GameFilter:
         """表示中のアカウントと、今のモードと期間の条件。addMode がなければ、モードは見ない。"""
+        period = self.period_var.get()
+        season = self._seasons.get(period)
         return GameFilter(
             account_id=self._get_account_id(),
             modes=dict(self._mode_choices)[self.mode_var.get()] if self._mode_choices else None,
-            since=sinceForPeriod(self.period_var.get(), self._now()),
+            since=season.start_dtm if season else sinceForPeriod(period, self._now()),
+            until=season.end_dtm if season else None,
         )
 
     def clearRange(self) -> None:

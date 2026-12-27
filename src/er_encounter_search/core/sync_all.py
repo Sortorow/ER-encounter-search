@@ -2,14 +2,17 @@
 
 すべてのアカウントを同期する。使っていないアカウントの試合が、90日を過ぎて取れなくなるのを防ぐため。
 
-1. 名前(キャラクター、アイテムなど)の確認
-   名前は表示のためだけに使うので、取得に失敗しても警告して続ける。
+1. 名前(キャラクター、アイテムなど)とシーズンの期間の確認
+   どちらも表示のためだけに使うので、取得に失敗しても警告して続ける。
    ただし、認証エラーとレート制限は、このあとの手順も失敗するので止める。
 2. 自分の試合一覧の同期を、アカウントごとに順番に行う(full で、全体を読み直すか、
    差分だけを読むかを選ぶ。my_games_sync.py)
    - 全体: 画面の「同期」、CLI の sync。削除した範囲の試合も取り直す
    - 差分: 画面の「最新の情報を取得」、CLI の update。削除した範囲の試合は取り直さない
    名前が見つからないアカウントは飛ばし、残りを続ける。1つも見つからなければ止める
+   一覧を読んだすぐ後に、そのアカウントの今の順位を記録する(rank_records.py)。過去の順位は後から
+   分からないので、手順3を途中で中断しても残るようにするため。失敗しても、警告して続ける
+   続けて、終わったシーズンの最後の順位も、まだ記録していなければ記録する(シーズンごとに1回だけ)
 3. 試合詳細の取得(すべてのアカウントの試合をまとめて、古い順に。同じ試合は1回だけ取得する)
 
 名前を最初にするのは、時間のかかる試合詳細の取得を途中で中断しても、
@@ -17,9 +20,10 @@
 
 進捗は on_event に、次の型の値で通知する。
 - SyncStepStarted: 各手順の開始
-- GameNamesOutcome: 手順1の結果
+- GameNamesOutcome、SeasonsFailed: 手順1の、名前の結果と、シーズンの期間を取得できなかったこと
 - AccountSyncStarted: 手順2で、次のアカウントを始めた
 - MyGamesProgress、MyGamesSyncResult: そのアカウントの、手順2の進捗と結果
+- RankOutcome: そのアカウントの、順位の記録の結果(今の順位と、終わったシーズンの最後の順位)
 - AccountNotFound: そのアカウントの名前が見つからなかった
 - EncounterProgress、EncounterSyncResult: 手順3の進捗と結果
 """
@@ -29,6 +33,7 @@ import sqlite3
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import requests
 
@@ -53,12 +58,22 @@ from er_encounter_search.core.my_games_sync import (
     MyGamesProgress,
     MyGamesSyncResult,
     MyNicknameNotFoundError,
+    findUserId,
     syncMyGames,
 )
+from er_encounter_search.core.rank_records import (
+    RANK_FAILED,
+    RankOutcome,
+    listSeasonsToFinish,
+    recordFinalRank,
+    recordRank,
+)
+from er_encounter_search.core.seasons import SeasonsError, refreshSeasons
 from er_encounter_search.domain import API_HISTORY_DAYS
 from er_encounter_search.store import name_repo
 from er_encounter_search.store.db import DbUpgradeError, SchemaVersionError
 from er_encounter_search.store.sync_lock import SyncLockedError
+from er_encounter_search.time_util import nowDatetime
 
 STEP_COUNT = 3
 STEP_GAME_NAMES = 1
@@ -124,6 +139,19 @@ class GameNamesOutcome:
 
 
 @dataclass(frozen=True)
+class SeasonsFailed:
+    """手順1で、シーズンの期間を取得できなかった。"""
+
+    error: str
+
+    def describe(self) -> str:
+        return (
+            f"シーズンの期間を取得できませんでした({self.error})。前に取得した期間を使います。"
+            "次の同期で取り直します"
+        )
+
+
+@dataclass(frozen=True)
 class AccountSyncStarted:
     """手順2で、あるアカウントの同期を始めた。index は1始まり。"""
 
@@ -158,10 +186,12 @@ class SyncAllResult:
 type SyncEvent = (
     SyncStepStarted
     | GameNamesOutcome
+    | SeasonsFailed
     | AccountSyncStarted
     | AccountNotFound
     | MyGamesProgress
     | MyGamesSyncResult
+    | RankOutcome
     | EncounterProgress
     | EncounterSyncResult
 )
@@ -187,6 +217,17 @@ def refreshGameNamesSafely(
     return GameNamesOutcome(result.status, result.counts, tactical_error=result.tactical_error)
 
 
+def refreshSeasonsSafely(client: ErApiClient, conn: sqlite3.Connection) -> SeasonsFailed | None:
+    """シーズンの期間を取り直す。失敗したら理由を返す(例外は refreshGameNamesSafely と同じ)。"""
+    try:
+        refreshSeasons(client, conn)
+    except ApiAuthError, ApiRateLimitError:
+        raise
+    except (ApiError, SeasonsError) as error:
+        return SeasonsFailed(str(error))
+    return None
+
+
 def syncAll(
     client: ErApiClient,
     conn: sqlite3.Connection,
@@ -196,6 +237,7 @@ def syncAll(
     session_factory: Callable[[], AbstractContextManager[DownloadSession]] = requests.Session,
     should_cancel: Callable[[], bool] = lambda: False,
     on_event: Callable[[SyncEvent], None] | None = None,
+    now: Callable[[], datetime] = nowDatetime,
 ) -> SyncAllResult:
     """名前の確認、すべてのアカウントの試合一覧の同期、試合詳細の取得を続けて行う。
 
@@ -203,7 +245,7 @@ def syncAll(
     (最新の情報を取得)。
 
     キャンセルは、手順の合間と、各手順の区切り(ページや試合の合間)で受け付ける。
-    API のエラー(名前の取得で起きた、認証エラーとレート制限以外のものを除く)と
+    API のエラー(名前、シーズン、順位の取得で起きた、認証エラーとレート制限以外のものを除く)と
     MyNicknameNotFoundError(どのアカウントの名前も見つからないとき)は、そのまま送出する。
     それまでに保存した分は残る。アカウントが1つもなければ NoAccountError。
     """
@@ -217,6 +259,16 @@ def syncAll(
         if on_event is not None:
             on_event(event)
 
+    def reportRank(outcome: RankOutcome, index: int) -> None:
+        logger.log(
+            logging.WARNING if outcome.status == RANK_FAILED else logging.INFO,
+            "アカウント %d/%d: %s",
+            index,
+            len(accounts),
+            outcome.describe(),
+        )
+        emit(outcome)
+
     def finish(cancelled: bool) -> SyncAllResult:
         logger.info("同期をキャンセルしました" if cancelled else "同期を終えました")
         return SyncAllResult(names, tuple(my_games), encounters, cancelled, tuple(missing))
@@ -228,11 +280,19 @@ def syncAll(
     if should_cancel():
         return finish(True)
     emit(
-        SyncStepStarted(STEP_GAME_NAMES, STEP_COUNT, "名前(キャラクター、アイテムなど)を確認します")
+        SyncStepStarted(
+            STEP_GAME_NAMES, STEP_COUNT, "名前(キャラクター、アイテムなど)とシーズンを確認します"
+        )
     )
     names = refreshGameNamesSafely(client, conn, session_factory=session_factory)
     logger.log(logging.WARNING if names.has_warning else logging.INFO, "%s", names.describe())
     emit(names)
+    if should_cancel():
+        return finish(True)
+    seasons_failed = refreshSeasonsSafely(client, conn)
+    if seasons_failed is not None:
+        logger.warning("%s", seasons_failed.describe())
+        emit(seasons_failed)
 
     if should_cancel():
         return finish(True)
@@ -243,9 +303,7 @@ def syncAll(
         nickname = account.nickname or ""
         emit(AccountSyncStarted(index, len(accounts), account.account_id, nickname))
         try:
-            result = syncMyGames(
-                client, conn, account, full=full, should_cancel=should_cancel, on_progress=emit
-            )
+            user_id = findUserId(client, account)
         except MyNicknameNotFoundError as error:
             # 名前はログに書かない
             logger.warning("アカウント %d/%d: 名前が見つかりません", index, len(accounts))
@@ -253,6 +311,15 @@ def syncAll(
             missing.append(nickname)
             emit(AccountNotFound(nickname))
             continue
+        result = syncMyGames(
+            client,
+            conn,
+            account,
+            user_id=user_id,
+            full=full,
+            should_cancel=should_cancel,
+            on_progress=emit,
+        )
         my_games.append((nickname, result))
         logger.info(
             "アカウント %d/%d の試合一覧: %d ページ、新規 %d 件、成績を埋めた試合 %d 件、"
@@ -267,6 +334,29 @@ def syncAll(
         emit(result)
         if result.cancelled or should_cancel():
             return finish(True)
+        rank = recordRank(
+            client,
+            conn,
+            account_id=account.account_id,
+            nickname=nickname,
+            user_id=user_id,
+            now=now,
+        )
+        reportRank(rank, index)
+        if should_cancel():
+            return finish(True)
+        for season in listSeasonsToFinish(conn, account.account_id, now()):
+            final_rank = recordFinalRank(
+                client,
+                conn,
+                season,
+                account_id=account.account_id,
+                nickname=nickname,
+                user_id=user_id,
+            )
+            reportRank(final_rank, index)
+            if should_cancel():
+                return finish(True)
     if not_found is not None and not my_games:
         raise not_found
 

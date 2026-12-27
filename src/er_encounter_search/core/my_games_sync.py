@@ -162,11 +162,25 @@ def _planPage(
     )
 
 
+def findUserId(client: ErApiClient, account: Account) -> str:
+    """アカウントの一時的な userId を取得する。見つからなければ MyNicknameNotFoundError。
+
+    DB に保存してはいけない。account は、名前のあるもの。
+    """
+    if account.nickname is None:
+        raise ValueError("名前のないアカウントは同期できません")
+    user_id = client.getUserId(account.nickname)
+    if user_id is None:
+        raise MyNicknameNotFoundError(account.nickname)
+    return user_id
+
+
 def syncMyGames(
     client: ErApiClient,
     conn: sqlite3.Connection,
     account: Account,
     *,
+    user_id: str | None = None,
     full: bool = False,
     should_cancel: Callable[[], bool] = lambda: False,
     on_progress: Callable[[MyGamesProgress], None] | None = None,
@@ -174,16 +188,14 @@ def syncMyGames(
 ) -> MyGamesSyncResult:
     """1つのアカウントの試合一覧を取得し、新しい試合を保存する。account は、名前のあるもの。
 
+    user_id は、もう取得してあるとき(findUserId)に渡す。なければ、ここで取得する。
     full が True なら最後のページまで読み、削除した範囲の試合も取り直す(モジュールの説明を参照)。
     キャンセルはページの合間で受け付ける。中断しても、そのページまでの行は保存されている。
     API のエラーはそのまま送出する(それまでに保存したページは残る)。
     """
-    account_id, nickname = account.account_id, account.nickname
-    if nickname is None:
-        raise ValueError("名前のないアカウントは同期できません")
-    user_id = client.getUserId(nickname)
+    account_id = account.account_id
     if user_id is None:
-        raise MyNicknameNotFoundError(nickname)
+        user_id = findUserId(client, account)
 
     read_version = _readVersion()
     backfill_done = account.list_read_version == read_version

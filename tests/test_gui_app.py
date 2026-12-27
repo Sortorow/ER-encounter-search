@@ -971,6 +971,21 @@ def testTacticalNamesFailureIsReportedUntilFixed(configured, tk_root):
     assert "名前" not in app.status_var.get()
 
 
+def testSeasonAndRankFailuresAreReportedAtTheEnd(configured, tk_root):
+    server = makeFixtureServer(only_detailed=True)
+    harness = Harness(tk_root, server)
+    harness.syncToEnd()
+    status = harness.app.status_var.get()
+    assert "シーズン" not in status and "順位" not in status
+    del server.game_data["Season"]
+    server.ranks[FIXTURE_MY_NICKNAME] = {"mmr": None, "rank": None}
+    harness.syncToEnd()
+    status = harness.app.status_var.get()
+    assert "同期が終わりました" in status
+    assert "シーズンの期間を取得できませんでした(" in status
+    assert f"「{FIXTURE_MY_NICKNAME}」の順位を記録できませんでした(" in status
+
+
 # ---- API の仕様変更への備え(docs/PLAN_REFACTORING.md の R1) ----
 
 

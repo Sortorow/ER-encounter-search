@@ -65,6 +65,7 @@ from er_encounter_search.core.my_games_sync import (
     MyNicknameNotFoundError,
     syncMyGames,
 )
+from er_encounter_search.core.rank_records import RankOutcome
 from er_encounter_search.core.search_local import searchPlayers
 from er_encounter_search.core.sync_all import (
     NO_ACCOUNT_MESSAGE,
@@ -72,6 +73,7 @@ from er_encounter_search.core.sync_all import (
     AccountSyncStarted,
     GameNamesOutcome,
     NoAccountError,
+    SeasonsFailed,
     SyncEvent,
     SyncStepStarted,
     describeSyncError,
@@ -110,6 +112,8 @@ from er_encounter_search.sync_text import (
     gameNamesLines,
     myGamesProgressLines,
     myGamesResultLines,
+    rankLines,
+    seasonsFailedLines,
     stepLines,
 )
 from er_encounter_search.text_table import formatTable
@@ -318,10 +322,14 @@ def makeSyncPrinter(conn: sqlite3.Connection, rate_per_sec: float) -> Callable[[
                 return stepLines(event)
             case GameNamesOutcome():
                 return gameNamesLines(event)
+            case SeasonsFailed():
+                return seasonsFailedLines(event)
             case MyGamesProgress():
                 return myGamesProgressLines(event)
             case MyGamesSyncResult():
                 return myGamesResultLines(event, saved_games=countSavedGames())
+            case RankOutcome():
+                return rankLines(event)
             case EncounterProgress():
                 return detailProgressLines(event, rate_per_sec)
             case EncounterSyncResult():
@@ -478,7 +486,7 @@ def runDeleteData(args: argparse.Namespace) -> int:
             summary = previewDeletion(conn, deletion_range, nowDatetime())
         finally:
             conn.close()
-        if summary.game_count == 0:
+        if summary.is_empty:
             print(f"対象: {describeDeletionTarget(summary)}。削除する試合はありません")
             return EXIT_OK
         print(describeDeletionConfirmation(summary))

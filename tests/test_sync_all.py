@@ -18,6 +18,7 @@ from er_encounter_search.core.my_games_sync import (
     MyGamesSyncResult,
     MyNicknameNotFoundError,
 )
+from er_encounter_search.core.rank_records import RankOutcome
 from er_encounter_search.core.sync_all import (
     AccountSyncStarted,
     GameNamesOutcome,
@@ -89,7 +90,7 @@ def testRunsThreeStepsInOrder(server, conn, downloads):
     result, events = runSync(server, conn, downloads)
 
     kinds = [type(event) for event in events]
-    # 手順1(キャラクター名) → 手順2(一覧、2ページ) → 手順3(詳細、19件)
+    # 手順1(キャラクター名) → 手順2(一覧、2ページ、順位) → 手順3(詳細、19件)
     assert kinds == [
         SyncStepStarted,
         GameNamesOutcome,
@@ -98,6 +99,7 @@ def testRunsThreeStepsInOrder(server, conn, downloads):
         MyGamesProgress,
         MyGamesProgress,
         MyGamesSyncResult,
+        RankOutcome,
         SyncStepStarted,
         *([EncounterProgress] * 19),
         EncounterSyncResult,
